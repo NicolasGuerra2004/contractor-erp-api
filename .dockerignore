@@ -1,0 +1,11 @@
+node_modules
+dist
+static
+.git
+.gitignore
+.env
+.env.*
+npm-debug.log
+coverage
+test
+README.md
