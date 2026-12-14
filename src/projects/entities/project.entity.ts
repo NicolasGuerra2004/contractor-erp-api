@@ -1,86 +1,92 @@
-import { Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, OneToMany, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
-import { ProjectDetails } from "./project_details.entity";
-import { Client } from "../../clients/entities/client.entity";
-import { ProjectStatus } from "../enums/projects-status.enum";
-import { PaymentModality } from "../enums/projects-payments.enum";
-import { Material } from "../../materials/entities/material.entity";
-import { Type } from "class-transformer";
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  JoinColumn,
+  ManyToOne,
+  OneToMany,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import { Client } from '../../clients/entities/client.entity';
+import { Invoice } from '../../invoices/entities/invoice.entity';
+import { Material } from '../../materials/entities/material.entity';
+import { PaymentModality } from '../enums/projects-payments.enum';
+import { ProjectStatus } from '../enums/projects-status.enum';
+import { ProjectDetail } from './project-details.entity';
 
 @Entity('projects')
 export class Project {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
 
-    @PrimaryGeneratedColumn('uuid')
-    id: string;
+  @Column('int', { unique: true })
+  sheet: number;
 
-    @Column('int', { unique: true })
-    sheet: number;
-    
-    @Column('varchar')
-    title: string;
+  @Column('varchar')
+  title: string;
 
-    @Column('varchar')      // no opcional por ahora
-    work_place: string;
+  @Column('varchar', { nullable: true })
+  work_place?: string;
 
-    @Column('varchar')
-    assignee: string;
-    
-    @Type(() => Date)
-    @Column('date')
-    date: Date;
-    
-    @Column({
-        type: 'enum',
-        enum: ProjectStatus,
-        default: ProjectStatus.PENDING,
-    })
-    status: ProjectStatus;
-    
-    @Column({
-        type: 'enum',
-        enum: PaymentModality,
-        default: PaymentModality.INSTALLMENTS,
-    })
-    payment_modality: PaymentModality;
+  @Column('varchar', { nullable: true })
+  assignee?: string;
 
-    @Column('int', { default: 0 })
-    total_cost: number;
-    
-    @Column('int', { default: 0 })
-    general_expenses: number;
-    
-    @Column('int', { default: 0 })
-    utilities: number;  
-    
-    @Column('int', { default: 0 })
-    total_net: number;
-    
-    @Column('text', { nullable: true })
-    pdf_path?: string;
+  @Column('date')
+  date: Date;
 
-    @CreateDateColumn({ type: 'timestamptz' }) 
-    created_at: Date;
+  @Column({
+    type: 'enum',
+    enum: ProjectStatus,
+    default: ProjectStatus.PENDING,
+  })
+  status: ProjectStatus;
 
-    @UpdateDateColumn({ type: 'timestamptz' })
-    updated_at: Date;
+  @Column({
+    type: 'enum',
+    enum: PaymentModality,
+    default: PaymentModality.SINGLE_PAYMENT,
+  })
+  payment_modality: PaymentModality;
 
-    @ManyToOne(
-        () => Client,
-        (client) => client.projects,
-        { nullable: false }
-    )
-    @JoinColumn({ name: 'client_id' })
-    client: Client;
+  @Column('int', { default: 0 })
+  total_cost: number;
 
-    @OneToMany(                         
-        () => ProjectDetails,
-        (projectDetails) => projectDetails.project,
-        { cascade: true, eager: true }
-    )
-    projectDetails?: ProjectDetails[];
+  @Column('int', { default: 0 })
+  general_expenses: number;
 
-    @OneToMany(
-        () => Material,
-        (material) => material.project,
-    )
-    materials: Material[];
+  @Column('int', { default: 0 })
+  utilities: number;
+
+  @Column('int', { default: 0 })
+  total_net: number;
+
+  @Column('text', { nullable: true })
+  pdf_path?: string;
+
+  @CreateDateColumn({ type: 'timestamptz' })
+  created_at: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updated_at: Date;
+
+  @ManyToOne(() => Client, (client) => client.projects, {
+    nullable: false,
+  })
+  @JoinColumn({ name: 'client_id' })
+  client: Client;
+
+  @OneToMany(
+    () => ProjectDetail, 
+    (detail) => detail.project, {
+    cascade: true,
+    eager: true,
+  })
+  details?: ProjectDetail[];
+
+  @OneToMany(() => Material, (material) => material.project)
+  materials: Material[];
+
+  @OneToMany(() => Invoice, (invoice) => invoice.project)
+  invoices: Invoice[];
 }

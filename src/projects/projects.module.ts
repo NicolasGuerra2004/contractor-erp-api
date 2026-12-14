@@ -1,18 +1,14 @@
 import { Module } from '@nestjs/common';
-import { ProjectsService } from './projects.service';
-import { ProjectsController } from './projects.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ProjectDetail } from './entities/project-details.entity';
 import { Project } from './entities/project.entity';
-import { ProjectDetails } from './entities/project_details.entity';
+import { ProjectsController } from './projects.controller';
+import { ProjectsService } from './projects.service';
 
 @Module({
+  imports: [TypeOrmModule.forFeature([Project, ProjectDetail])],
   controllers: [ProjectsController],
   providers: [ProjectsService],
-  imports: [
-    TypeOrmModule.forFeature([Project, ProjectDetails ])
-  ],
-  exports:[
-
-  ]
+  exports: [TypeOrmModule],
 })
 export class ProjectsModule {}

@@ -1,48 +1,53 @@
-import { Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
-import { Project } from "../../projects/entities/project.entity";
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  JoinColumn,
+  ManyToOne,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import { Project } from '../../projects/entities/project.entity';
 
-
-@Entity('Material')
+@Entity('materials')
 export class Material {
-    
-    @PrimaryGeneratedColumn('uuid')
-    id: string;
-    
-    @Column('text', { unique: true })
-    receipt_number: string;
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
 
-    @Column('text')
-    supplier: string;
-    
-    @Column('text')
-    description: string;
+  @Column('text', { unique: true })
+  receipt_number: string;
 
-    @Column('date')
-    purchase_date: Date;
+  @Column('text', { nullable: true })
+  supplier?: string;
 
-    @Column('int')
-    net_amount: number;
+  @Column('text')
+  description: string;
 
-    @Column('int')
-    iva_amount: number;
+  @Column('date')
+  purchase_date: Date;
 
-    @Column('int')
-    total_amount: number;
+  @Column('int')
+  net_amount: number;
 
-    @Column('text')
-    receipt_path: string
+  @Column('int')
+  iva_amount: number;
 
-    @CreateDateColumn({ type: 'timestamptz' }) 
-    created_at: Date;
-    
-    @UpdateDateColumn({ type: 'timestamptz' })
-    updated_at: Date;
+  @Column('int')
+  total_amount: number;
 
-    @ManyToOne(
-        () => Project,
-        (project) => project.materials,
-    )
-    @JoinColumn({ name: 'project_id' })
-    project: Project;
+  @Column('text', { nullable: true })
+  receipt_path?: string;
 
+  @CreateDateColumn({ type: 'timestamptz' })
+  created_at: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updated_at: Date;
+
+  @ManyToOne(() => Project, (project) => project.materials, {
+    onDelete: 'CASCADE',
+    nullable: false,
+  })
+  @JoinColumn({ name: 'project_id' })
+  project: Project;
 }

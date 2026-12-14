@@ -1,42 +1,40 @@
-import { text } from "stream/consumers";
-import { Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
-import { ServicesCategory } from "./service.entity";
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  PrimaryGeneratedColumn,
+} from 'typeorm';
+import { ServiceType } from '../enums/service-type.enum';
 
-@Entity('Debt')
+@Entity('debts')
 export class Debt {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
 
-    @PrimaryGeneratedColumn('uuid')
-    id: string;
+  @Column({
+    type: 'enum',
+    enum: ServiceType,
+  })
+  service_type: ServiceType;
 
-    @ManyToOne(
-        () => ServicesCategory, 
-        (category) => category.debts, 
-        {nullable: false,}
-    )
-    @JoinColumn({ name: 'category_id' })
-    category: ServicesCategory;
+  @Column('varchar', { length: 7 })
+  period: string;
 
-    @Column('text')
-    period: string
+  @Column('date')
+  due_date: Date;
 
-    @Column('date')
-    due_date: Date;
+  @Column('int')
+  amount: number;
 
-    @Column('int')
-    amount: number;
+  @Column('boolean', { default: false })
+  is_paid: boolean;
 
-    @Column('boolean')
-    is_paid: boolean;
+  @Column('text', { nullable: true })
+  description?: string;
 
-    @Column('text')
-    receipt_path: string;
+  @Column('text', { nullable: true })
+  receipt_path?: string;
 
-    @Column('text')
-    description: string;
-
-    @CreateDateColumn({ type: 'timestamptz' }) 
-    created_at: Date;
-            
-    @UpdateDateColumn({ type: 'timestamptz' })
-    updated_at: Date;
+  @CreateDateColumn()
+  created_at: Date;
 }
