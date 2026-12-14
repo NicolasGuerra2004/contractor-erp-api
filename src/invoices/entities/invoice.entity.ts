@@ -8,7 +8,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { Project } from '../../projects/entities/project.entity';
-import { invoice_status } from '../enums/invoices-status.enum';
+import { InvoiceStatus } from '../enums/invoices-status.enum';
 
 @Entity('invoices')
 export class Invoice {
@@ -26,10 +26,10 @@ export class Invoice {
 
   @Column({
     type: 'enum',
-    enum: invoice_status,
-    default: invoice_status.PENDING,
+    enum: InvoiceStatus,
+    default: InvoiceStatus.PENDING,
   })
-  status: invoice_status;
+  status: InvoiceStatus;
 
   @Column('int')
   net_amount: number;

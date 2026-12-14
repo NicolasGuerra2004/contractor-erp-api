@@ -1,42 +1,53 @@
-import { IsDate, IsEnum, IsNumber, IsPositive } from "class-validator";
-import { invoice_status } from "../enums/invoices-status.enum";
-import { Type } from "class-transformer";
+import { Type } from 'class-transformer';
+import {
+  IsDate,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsPositive,
+  IsUUID,
+  Max,
+  Min,
+} from 'class-validator';
+import { InvoiceStatus } from '../enums/invoices-status.enum';
 
 export class CreateInvoiceDto {
+  @IsUUID()
+  project_id: string;
 
-    @IsNumber()     // investigar largo y minimo
-    sii_number: number;
+  @IsOptional()
+  @IsInt()
+  @IsPositive()
+  sii_number?: number;
 
-    @IsNumber()
-    @IsPositive()
-    installment_number: number;
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  installment_number?: number = 1;
 
-    @Type(() => Date)
-    @IsDate()
-    issue_date: Date;
+  @Type(() => Date)
+  @IsDate()
+  issue_date: Date;
 
-    @IsEnum(invoice_status)     // revisar mejor metodo
-    status: string;
+  @IsOptional()
+  @IsEnum(InvoiceStatus)
+  status?: InvoiceStatus = InvoiceStatus.PENDING;
 
-    @IsNumber()
-    @IsPositive()
-    net_amount: number;
+  @IsInt()
+  @Min(0)
+  net_amount: number;
 
-    @IsNumber()
-    @IsPositive()
-    iva_amount: number;
+  @IsInt()
+  @Min(0)
+  iva_amount: number;
 
-    @IsNumber()
-    @IsPositive()
-    total_amount: number;
+  @IsInt()
+  @Min(0)
+  total_amount: number;
 
-    @IsNumber()
-    @IsPositive()       // todo
-    credit_note_number: number;
-
-    
-
-    
-
-    
+  @IsOptional()
+  @IsInt()
+  @IsPositive()
+  credit_note_number?: number;
 }

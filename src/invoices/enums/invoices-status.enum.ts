@@ -1,7 +1,6 @@
-
-
-export enum invoice_status{
-    PENDING = 'PENDING',       
-  COMPLETED = 'COMPLETED',   
-  CANCELLED = 'CANCELLED',  
+export enum InvoiceStatus {
+  PENDING = 'PENDING',
+  PAID = 'PAID',
+  OVERDUE = 'OVERDUE',
+  CANCELLED = 'CANCELLED',
 }

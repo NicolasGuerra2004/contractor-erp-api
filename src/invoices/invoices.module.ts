@@ -1,17 +1,14 @@
 import { Module } from '@nestjs/common';
-import { InvoicesService } from './invoices.service';
-import { InvoicesController } from './invoices.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ProjectsModule } from '../projects/projects.module';
 import { Invoice } from './entities/invoice.entity';
+import { InvoicesController } from './invoices.controller';
+import { InvoicesService } from './invoices.service';
 
 @Module({
+  imports: [TypeOrmModule.forFeature([Invoice]), ProjectsModule],
   controllers: [InvoicesController],
   providers: [InvoicesService],
-  imports: [
-    TypeOrmModule.forFeature([Invoice])
-  ],
-  exports:[
-    
-  ]
+  exports: [InvoicesService, TypeOrmModule],
 })
 export class InvoicesModule {}
