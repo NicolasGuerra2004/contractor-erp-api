@@ -1,7 +1,20 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
-import { DebtsService } from './debts.service';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseBoolPipe,
+  ParseEnumPipe,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
+import { DebtsService } from './debts.service';
+import { ServiceType } from './enums/service-type.enum';
 
 @Controller('debts')
 export class DebtsController {
@@ -13,22 +26,35 @@ export class DebtsController {
   }
 
   @Get()
-  findAll() {
-    return this.debtsService.findAll();
+  findAll(
+    @Query('period') period?: string,
+    @Query('isPaid', new ParseBoolPipe({ optional: true })) isPaid?: boolean,
+    @Query('serviceType', new ParseEnumPipe(ServiceType, { optional: true }))
+    serviceType?: ServiceType,
+  ) {
+    return this.debtsService.findAll(period, isPaid, serviceType);
+  }
+
+  @Get('pending')
+  findPending() {
+    return this.debtsService.findPending();
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.debtsService.findOne(+id);
+  findOne(@Param('id', ParseUUIDPipe) id: string) {
+    return this.debtsService.findOne(id);
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() updateDebtDto: UpdateDebtDto) {
-    return this.debtsService.update(+id, updateDebtDto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() updateDebtDto: UpdateDebtDto,
+  ) {
+    return this.debtsService.update(id, updateDebtDto);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.debtsService.remove(+id);
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.debtsService.remove(id);
   }
 }
