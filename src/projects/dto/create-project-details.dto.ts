@@ -1,5 +1,12 @@
-import { IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, Min } from "class-validator";
-import { UnitType } from "../enums/projects-unity.enum";
+import {
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Min,
+} from 'class-validator';
+import { UnitType } from '../enums/projects-unity.enum';
 
 export class CreateProjectDetailDto {
   @IsInt()

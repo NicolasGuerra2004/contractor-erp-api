@@ -1,45 +1,82 @@
-import { IsArray, IsDate, IsEnum, IsNumber, IsOptional, IsPositive, IsString, ValidateNested } from "class-validator";
-import { ProjectStatus } from "../enums/projects-status.enum";
-import { PaymentModality } from "../enums/projects-payments.enum";
-import { Type } from "class-transformer";
-import { CreateProjectDetailDto } from "./create-project-details.dto";
+import { Type } from 'class-transformer';
+import {
+  IsArray,
+  IsDate,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsPositive,
+  IsString,
+  IsUUID,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { PaymentModality } from '../enums/projects-payments.enum';
+import { ProjectStatus } from '../enums/projects-status.enum';
+import { CreateProjectDetailDto } from './create-project-details.dto';
 
 export class CreateProjectDto {
+  @IsUUID()
+  client_id: string;
 
-    @IsNumber()
-    @IsPositive()
-    sheet: number;
+  @IsInt()
+  @IsPositive()
+  sheet: number;
 
-    @IsString()
-    title: string;
+  @IsString()
+  @IsNotEmpty()
+  title: string;
 
-    @IsString()
-    work_place: string;
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  work_place?: string;
 
-    @IsString()
-    assignee: string;
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  assignee?: string;
 
-    @IsDate()
-    date: Date;
+  @Type(() => Date)
+  @IsDate()
+  date: Date;
 
-    @IsEnum(ProjectStatus)
-    status: ProjectStatus = ProjectStatus.PENDING;
+  @IsOptional()
+  @IsEnum(ProjectStatus)
+  status?: ProjectStatus = ProjectStatus.PENDING;
 
-    @IsEnum(PaymentModality)
-    payment_modality: PaymentModality;
+  @IsOptional()
+  @IsEnum(PaymentModality)
+  payment_modality?: PaymentModality = PaymentModality.SINGLE_PAYMENT;
 
-    @IsNumber()
-    total_net: number;
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  total_cost?: number = 0;
 
-    @IsString()
-    @IsOptional()
-    pdf_path? : string
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  general_expenses?: number = 0;
 
-    @IsOptional()
-    @IsArray()
-    @ValidateNested({ each: true })
-    @Type(() => CreateProjectDetailDto)
-    details?: CreateProjectDetailDto[];
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  utilities?: number = 0;
 
-    
+  @IsInt()
+  @Min(0)
+  total_net: number;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  pdf_path?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CreateProjectDetailDto)
+  details?: CreateProjectDetailDto[];
 }
