@@ -1,34 +1,42 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMinSize,
+  IsArray,
   IsDate,
+  IsEnum,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUUID,
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
+import { IsChileanRut } from '../../common/decorators/is-chilean-rut.decorator';
+import { PurchaseDocumentType } from '../enums/purchase-document-type.enum';
+import { CreateMaterialAllocationDto } from './create-material-allocation.dto';
 
 export class CreateMaterialDto {
-  @IsUUID()
-  project_id: string;
+  @IsOptional()
+  @IsEnum(PurchaseDocumentType)
+  document_type?: PurchaseDocumentType;
 
   @IsString()
   @IsNotEmpty()
   @MaxLength(30)
-  receipt_number: string;
+  document_number: string;
 
   @IsOptional()
   @IsString()
-  @MinLength(3)
+  @MinLength(2)
   @MaxLength(100)
   supplier?: string;
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  description: string;
+  @IsChileanRut()
+  supplier_rut?: string;
 
   @Type(() => Date)
   @IsDate()
@@ -50,4 +58,14 @@ export class CreateMaterialDto {
   @IsString()
   @IsNotEmpty()
   receipt_path?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => CreateMaterialAllocationDto)
+  allocations: CreateMaterialAllocationDto[];
 }

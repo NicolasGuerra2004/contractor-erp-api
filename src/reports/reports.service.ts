@@ -4,7 +4,8 @@ import { Repository } from 'typeorm';
 import { ClientsService } from '../clients/clients.service';
 import { Invoice } from '../invoices/entities/invoice.entity';
 import { InvoiceStatus } from '../invoices/enums/invoices-status.enum';
-import { Material } from '../materials/entities/material.entity';
+import { PurchaseDocument } from '../materials/entities/purchase-document.entity';
+import { PurchaseDocumentType } from '../materials/enums/purchase-document-type.enum';
 import { Project } from '../projects/entities/project.entity';
 import { ProjectsService } from '../projects/projects.service';
 
@@ -15,8 +16,8 @@ export class ReportsService {
     private readonly clientsService: ClientsService,
     @InjectRepository(Project)
     private readonly projectRepository: Repository<Project>,
-    @InjectRepository(Material)
-    private readonly materialRepository: Repository<Material>,
+    @InjectRepository(PurchaseDocument)
+    private readonly purchaseDocumentRepository: Repository<PurchaseDocument>,
     @InjectRepository(Invoice)
     private readonly invoiceRepository: Repository<Invoice>,
   ) {}
@@ -27,14 +28,6 @@ export class ReportsService {
     const materials = project.materials ?? [];
     const actualMaterialsNet = materials.reduce(
       (acc, item) => acc + item.net_amount,
-      0,
-    );
-    const actualMaterialsIva = materials.reduce(
-      (acc, item) => acc + item.iva_amount,
-      0,
-    );
-    const actualMaterialsTotal = materials.reduce(
-      (acc, item) => acc + item.total_amount,
       0,
     );
 
@@ -69,14 +62,12 @@ export class ReportsService {
         budgeted_cost: project.total_cost,
         general_expenses: project.general_expenses,
         actual_materials_net: actualMaterialsNet,
-        actual_materials_iva: actualMaterialsIva,
-        actual_materials_total: actualMaterialsTotal,
         cost_variance: project.total_cost - actualMaterialsNet,
       },
       profitability: {
         quoted_net: project.total_net,
         expected_utilities: project.utilities,
-        real_net_profit:
+        margin_after_materials:
           project.total_net - actualMaterialsNet - project.general_expenses,
       },
       billing: {
@@ -158,22 +149,29 @@ export class ReportsService {
       })
       .getMany();
 
-    const materials = await this.materialRepository
-      .createQueryBuilder('material')
-      .where("TO_CHAR(material.purchase_date, 'YYYY-MM') = :period", { period })
+    const purchaseDocuments = await this.purchaseDocumentRepository
+      .createQueryBuilder('doc')
+      .where("TO_CHAR(doc.purchase_date, 'YYYY-MM') = :period", { period })
       .getMany();
+
+    const creditDocuments = purchaseDocuments.filter(
+      (doc) => doc.document_type === PurchaseDocumentType.INVOICE,
+    );
 
     const netSales = invoices.reduce((acc, inv) => acc + inv.net_amount, 0);
     const ivaDebit = invoices.reduce((acc, inv) => acc + inv.iva_amount, 0);
     const totalSales = invoices.reduce((acc, inv) => acc + inv.total_amount, 0);
 
-    const netPurchases = materials.reduce(
-      (acc, mat) => acc + mat.net_amount,
+    const netPurchases = purchaseDocuments.reduce(
+      (acc, doc) => acc + doc.net_amount,
       0,
     );
-    const ivaCredit = materials.reduce((acc, mat) => acc + mat.iva_amount, 0);
-    const totalPurchases = materials.reduce(
-      (acc, mat) => acc + mat.total_amount,
+    const ivaCredit = creditDocuments.reduce(
+      (acc, doc) => acc + doc.iva_amount,
+      0,
+    );
+    const totalPurchases = purchaseDocuments.reduce(
+      (acc, doc) => acc + doc.total_amount,
       0,
     );
 
@@ -181,6 +179,8 @@ export class ReportsService {
 
     return {
       period,
+      disclaimer:
+        'Estimación administrativa basada en documentos registrados; validar saldos remanentes con contador.',
       sales: {
         invoices_count: invoices.length,
         net_amount: netSales,
@@ -188,14 +188,16 @@ export class ReportsService {
         total_amount: totalSales,
       },
       purchases: {
-        receipts_count: materials.length,
+        documents_count: purchaseDocuments.length,
+        credit_invoices_count: creditDocuments.length,
         net_amount: netPurchases,
         iva_credit: ivaCredit,
         total_amount: totalPurchases,
       },
       tax_balance: {
-        iva_to_pay: ivaBalance > 0 ? ivaBalance : 0,
-        iva_remaining_credit: ivaBalance < 0 ? Math.abs(ivaBalance) : 0,
+        estimated_iva_to_pay: ivaBalance > 0 ? ivaBalance : 0,
+        estimated_iva_remaining_credit:
+          ivaBalance < 0 ? Math.abs(ivaBalance) : 0,
       },
     };
   }

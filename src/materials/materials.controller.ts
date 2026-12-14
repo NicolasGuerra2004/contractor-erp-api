@@ -10,6 +10,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { PaginationDto } from '../common/dto/pagination.dto';
 import { CreateMaterialDto } from './dto/create-material.dto';
 import { UpdateMaterialDto } from './dto/update-material.dto';
 import { MaterialsService } from './materials.service';
@@ -26,10 +27,17 @@ export class MaterialsController {
 
   @Get()
   findAll(
+    @Query() paginationDto: PaginationDto,
     @Query('projectId', new ParseUUIDPipe({ optional: true }))
     projectId?: string,
+    @Query('search') search?: string,
   ) {
-    return this.materialsService.findAll(projectId);
+    return this.materialsService.findAll(paginationDto, projectId, search);
+  }
+
+  @Get('project/:projectId')
+  findByProject(@Param('projectId', ParseUUIDPipe) projectId: string) {
+    return this.materialsService.findByProject(projectId);
   }
 
   @Get(':id')
