@@ -1,28 +1,44 @@
-import { Type } from "class-transformer";
-import { IsBoolean, IsDate, IsInt, IsNumber, isString, IsString, Min } from "class-validator";
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsDate,
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsPositive,
+  IsString,
+  Matches,
+} from 'class-validator';
+import { ServiceType } from '../enums/service-type.enum';
 
 export class CreateDebtDto {
+  @IsEnum(ServiceType)
+  service_type: ServiceType;
 
+  @IsString()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
+  period: string;
 
-    @IsInt()
-    @Min(1)
-    category_id: number;            // relacionarlo en debts.service con service
+  @Type(() => Date)
+  @IsDate()
+  due_date: Date;
 
-    @IsString()
-    period: string
+  @IsInt()
+  @IsPositive()
+  amount: number;
 
-    @Type(() => Date)
-    @IsDate()
-    due_date: Date;
+  @IsOptional()
+  @IsBoolean()
+  is_paid?: boolean = false;
 
-    @IsNumber()
-    amount: number;
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  description?: string;
 
-    @IsBoolean()
-    is_paid: boolean;
-
-    @IsString()
-    description: string;
-
-
-}   
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  receipt_path?: string;
+}
