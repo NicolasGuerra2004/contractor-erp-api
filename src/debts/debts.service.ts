@@ -1,12 +1,14 @@
 import {
-  BadRequestException,
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, QueryFailedError, Repository } from 'typeorm';
+import { PaginationDto } from '../common/dto/pagination.dto';
+import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
 import { Debt } from './entities/debt.entity';
@@ -22,23 +24,36 @@ export class DebtsService {
   ) {}
 
   async create(createDebtDto: CreateDebtDto) {
+    const normalizedAccount = createDebtDto.account_number?.trim() || undefined;
+
     if (createDebtDto.service_type !== ServiceType.OTRO) {
       const existingDebt = await this.debtRepository.findOne({
         where: {
           service_type: createDebtDto.service_type,
           period: createDebtDto.period,
+          account_number: normalizedAccount ?? IsNull(),
         },
       });
 
       if (existingDebt) {
-        throw new BadRequestException(
-          `A debt record for "${createDebtDto.service_type}" in period "${createDebtDto.period}" already exists`,
+        throw new ConflictException(
+          `A debt record for "${createDebtDto.service_type}" in period "${createDebtDto.period}" already exists for this account`,
         );
       }
     }
 
+    const resolvedPaidAt =
+      createDebtDto.is_paid === true
+        ? (createDebtDto.paid_at ?? new Date())
+        : createDebtDto.paid_at;
+
     try {
-      const debt = this.debtRepository.create(createDebtDto);
+      const debt = this.debtRepository.create({
+        ...createDebtDto,
+        account_number: normalizedAccount,
+        paid_at: resolvedPaidAt,
+      });
+
       await this.debtRepository.save(debt);
       return debt;
     } catch (error) {
@@ -47,18 +62,32 @@ export class DebtsService {
   }
 
   async findAll(
+    paginationDto: PaginationDto,
     period?: string,
     isPaid?: boolean,
     serviceType?: ServiceType,
-  ) {
-    return this.debtRepository.find({
+  ): Promise<PaginatedResponse<Debt>> {
+    const { limit = 20, offset = 0 } = paginationDto;
+
+    const [data, total] = await this.debtRepository.findAndCount({
       where: {
         ...(period && { period }),
         ...(isPaid !== undefined && { is_paid: isPaid }),
         ...(serviceType && { service_type: serviceType }),
       },
+      take: limit,
+      skip: offset,
       order: { due_date: 'ASC' },
     });
+
+    return {
+      data,
+      meta: {
+        total,
+        limit,
+        offset,
+      },
+    };
   }
 
   async findPending() {
@@ -86,29 +115,43 @@ export class DebtsService {
     const nextServiceType =
       updateDebtDto.service_type ?? currentDebt.service_type;
     const nextPeriod = updateDebtDto.period ?? currentDebt.period;
+    const nextAccount =
+      updateDebtDto.account_number !== undefined
+        ? updateDebtDto.account_number.trim() || undefined
+        : currentDebt.account_number;
 
     if (
       nextServiceType !== ServiceType.OTRO &&
       (nextServiceType !== currentDebt.service_type ||
-        nextPeriod !== currentDebt.period)
+        nextPeriod !== currentDebt.period ||
+        nextAccount !== currentDebt.account_number)
     ) {
       const duplicate = await this.debtRepository.findOne({
         where: {
           service_type: nextServiceType,
           period: nextPeriod,
+          account_number: nextAccount ?? IsNull(),
         },
       });
 
       if (duplicate && duplicate.id !== id) {
-        throw new BadRequestException(
-          `A debt record for "${nextServiceType}" in period "${nextPeriod}" already exists`,
+        throw new ConflictException(
+          `A debt record for "${nextServiceType}" in period "${nextPeriod}" already exists for this account`,
         );
       }
     }
 
+    const nextIsPaid = updateDebtDto.is_paid ?? currentDebt.is_paid;
+    const resolvedPaidAt =
+      nextIsPaid === true
+        ? (updateDebtDto.paid_at ?? currentDebt.paid_at ?? new Date())
+        : updateDebtDto.paid_at;
+
     const debt = await this.debtRepository.preload({
       id,
       ...updateDebtDto,
+      account_number: nextAccount,
+      ...(resolvedPaidAt !== undefined && { paid_at: resolvedPaidAt }),
     });
 
     if (!debt) {
@@ -136,9 +179,13 @@ export class DebtsService {
     }
   }
 
-  private handleDBExceptions(error: any): never {
-    if (error.code === '23505') {
-      throw new BadRequestException(error.detail);
+  private handleDBExceptions(error: unknown): never {
+    if (error instanceof QueryFailedError) {
+      const driverError = error.driverError as { code?: string };
+
+      if (driverError?.code === '23505') {
+        throw new ConflictException('Duplicate debt record');
+      }
     }
 
     this.logger.error(error);

@@ -18,6 +18,11 @@ export class ReportsController {
     return this.reportsService.getClientSummary(term);
   }
 
+  @Get('collections')
+  getCollectionsSummary() {
+    return this.reportsService.getCollectionsSummary();
+  }
+
   @Get('tax')
   getMonthlyTaxSummary(@Query() query: TaxQueryDto) {
     return this.reportsService.getMonthlyTaxSummary(query.period);

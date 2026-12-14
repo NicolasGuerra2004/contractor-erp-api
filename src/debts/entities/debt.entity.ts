@@ -3,6 +3,7 @@ import {
   CreateDateColumn,
   Entity,
   PrimaryGeneratedColumn,
+  UpdateDateColumn,
 } from 'typeorm';
 import { ServiceType } from '../enums/service-type.enum';
 
@@ -17,11 +18,20 @@ export class Debt {
   })
   service_type: ServiceType;
 
+  @Column('varchar', { length: 100, nullable: true })
+  provider?: string;
+
+  @Column('varchar', { length: 50, nullable: true })
+  account_number?: string;
+
   @Column('varchar', { length: 7 })
   period: string;
 
   @Column('date')
   due_date: Date;
+
+  @Column('date', { nullable: true })
+  paid_at?: Date;
 
   @Column('int')
   amount: number;
@@ -35,6 +45,9 @@ export class Debt {
   @Column('text', { nullable: true })
   receipt_path?: string;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updated_at: Date;
 }

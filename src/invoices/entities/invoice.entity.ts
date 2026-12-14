@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
@@ -11,6 +12,10 @@ import { Project } from '../../projects/entities/project.entity';
 import { InvoiceStatus } from '../enums/invoices-status.enum';
 
 @Entity('invoices')
+@Index('uq_active_invoice_installment', ['project', 'installment_number'], {
+  unique: true,
+  where: `"status" != 'CANCELLED'`,
+})
 export class Invoice {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -18,11 +23,20 @@ export class Invoice {
   @Column('int', { unique: true, nullable: true })
   sii_number?: number;
 
+  @Column('varchar', { length: 50, nullable: true })
+  purchase_order_number?: string;
+
   @Column('int', { default: 1 })
   installment_number: number;
 
   @Column('date')
   issue_date: Date;
+
+  @Column('date')
+  due_date: Date;
+
+  @Column('date', { nullable: true })
+  paid_at?: Date;
 
   @Column({
     type: 'enum',
@@ -42,6 +56,12 @@ export class Invoice {
 
   @Column('int', { nullable: true })
   credit_note_number?: number;
+
+  @Column('date', { nullable: true })
+  credit_note_date?: Date;
+
+  @Column('text', { nullable: true })
+  credit_note_reason?: string;
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;

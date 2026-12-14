@@ -12,6 +12,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { PaginationDto } from '../common/dto/pagination.dto';
 import { DebtsService } from './debts.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
@@ -29,12 +30,13 @@ export class DebtsController {
 
   @Get()
   findAll(
+    @Query() paginationDto: PaginationDto,
     @Query('period') period?: string,
     @Query('isPaid', new ParseBoolPipe({ optional: true })) isPaid?: boolean,
     @Query('serviceType', new ParseEnumPipe(ServiceType, { optional: true }))
     serviceType?: ServiceType,
   ) {
-    return this.debtsService.findAll(period, isPaid, serviceType);
+    return this.debtsService.findAll(paginationDto, period, isPaid, serviceType);
   }
 
   @Get('pending')

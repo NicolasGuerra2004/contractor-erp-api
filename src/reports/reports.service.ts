@@ -140,11 +140,86 @@ export class ReportsService {
     };
   }
 
+  async getCollectionsSummary() {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+
+    const pendingInvoices = await this.invoiceRepository.find({
+      where: { status: InvoiceStatus.PENDING },
+      relations: {
+        project: {
+          client: true,
+        },
+      },
+      order: { due_date: 'ASC' },
+    });
+
+    let totalReceivable = 0;
+    let totalOverdue = 0;
+
+    const items = pendingInvoices.map((invoice) => {
+      const dueStr = String(invoice.due_date).split('T')[0];
+      const dueMs = new Date(`${dueStr}T00:00:00Z`).getTime();
+      const daysOverdue = Math.max(
+        0,
+        Math.floor((todayMs - dueMs) / (1000 * 60 * 60 * 24)),
+      );
+      const isOverdue = daysOverdue > 0;
+
+      totalReceivable += invoice.total_amount;
+      if (isOverdue) {
+        totalOverdue += invoice.total_amount;
+      }
+
+      return {
+        invoice_id: invoice.id,
+        sii_number: invoice.sii_number,
+        purchase_order_number: invoice.purchase_order_number,
+        installment_number: invoice.installment_number,
+        issue_date: invoice.issue_date,
+        due_date: invoice.due_date,
+        is_overdue: isOverdue,
+        days_overdue: daysOverdue,
+        net_amount: invoice.net_amount,
+        iva_amount: invoice.iva_amount,
+        total_amount: invoice.total_amount,
+        project: {
+          id: invoice.project.id,
+          sheet: invoice.project.sheet,
+          title: invoice.project.title,
+        },
+        client: {
+          id: invoice.project.client.id,
+          rut: invoice.project.client.rut,
+          name: invoice.project.client.name,
+          email: invoice.project.client.email,
+        },
+      };
+    });
+
+    return {
+      summary: {
+        pending_count: items.length,
+        overdue_count: items.filter((item) => item.is_overdue).length,
+        total_receivable: totalReceivable,
+        total_overdue: totalOverdue,
+      },
+      items,
+    };
+  }
+
   async getMonthlyTaxSummary(period: string) {
-    const invoices = await this.invoiceRepository
+    const issuedInvoices = await this.invoiceRepository
       .createQueryBuilder('invoice')
       .where("TO_CHAR(invoice.issue_date, 'YYYY-MM') = :period", { period })
-      .andWhere('invoice.status != :cancelled', {
+      .getMany();
+
+    const creditNotes = await this.invoiceRepository
+      .createQueryBuilder('invoice')
+      .where("TO_CHAR(invoice.credit_note_date, 'YYYY-MM') = :period", {
+        period,
+      })
+      .andWhere('invoice.status = :cancelled', {
         cancelled: InvoiceStatus.CANCELLED,
       })
       .getMany();
@@ -158,9 +233,35 @@ export class ReportsService {
       (doc) => doc.document_type === PurchaseDocumentType.INVOICE,
     );
 
-    const netSales = invoices.reduce((acc, inv) => acc + inv.net_amount, 0);
-    const ivaDebit = invoices.reduce((acc, inv) => acc + inv.iva_amount, 0);
-    const totalSales = invoices.reduce((acc, inv) => acc + inv.total_amount, 0);
+    const grossSalesNet = issuedInvoices.reduce(
+      (acc, inv) => acc + inv.net_amount,
+      0,
+    );
+    const grossIvaDebit = issuedInvoices.reduce(
+      (acc, inv) => acc + inv.iva_amount,
+      0,
+    );
+    const grossSalesTotal = issuedInvoices.reduce(
+      (acc, inv) => acc + inv.total_amount,
+      0,
+    );
+
+    const creditNotesNet = creditNotes.reduce(
+      (acc, inv) => acc + inv.net_amount,
+      0,
+    );
+    const creditNotesIva = creditNotes.reduce(
+      (acc, inv) => acc + inv.iva_amount,
+      0,
+    );
+    const creditNotesTotal = creditNotes.reduce(
+      (acc, inv) => acc + inv.total_amount,
+      0,
+    );
+
+    const netSales = grossSalesNet - creditNotesNet;
+    const ivaDebit = grossIvaDebit - creditNotesIva;
+    const totalSales = grossSalesTotal - creditNotesTotal;
 
     const netPurchases = purchaseDocuments.reduce(
       (acc, doc) => acc + doc.net_amount,
@@ -182,7 +283,8 @@ export class ReportsService {
       disclaimer:
         'Estimación administrativa basada en documentos registrados; validar saldos remanentes con contador.',
       sales: {
-        invoices_count: invoices.length,
+        invoices_count: issuedInvoices.length,
+        credit_notes_count: creditNotes.length,
         net_amount: netSales,
         iva_debit: ivaDebit,
         total_amount: totalSales,
