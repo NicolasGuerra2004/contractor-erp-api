@@ -1,39 +1,53 @@
-import { Type } from "class-transformer";
-import { IsDate, IsNumber, IsPositive, IsString, MaxLength, MinLength } from "class-validator";
+import { Type } from 'class-transformer';
+import {
+  IsDate,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 export class CreateMaterialDto {
+  @IsUUID()
+  project_id: string;
 
-    @IsString()
-    @MaxLength(30)
-    receipt_number: string;
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(30)
+  receipt_number: string;
 
-    @IsString()
-    @MaxLength(20)
-    @MinLength(3)
-    supplier: string;
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
+  @MaxLength(100)
+  supplier?: string;
 
-    @IsString()
-    description: string;
+  @IsString()
+  @IsNotEmpty()
+  description: string;
 
-    @Type(() => Date)
-    @IsDate()
-    purchase_date: Date;
+  @Type(() => Date)
+  @IsDate()
+  purchase_date: Date;
 
-    @IsNumber()
-    @IsPositive()
-    net_number: number;
+  @IsInt()
+  @Min(0)
+  net_amount: number;
 
-    @IsNumber()
-    @IsPositive()
-    iva_number: number;
+  @IsInt()
+  @Min(0)
+  iva_amount: number;
 
-    @IsNumber()
-    @IsPositive()
-    total_number: number;
+  @IsInt()
+  @Min(0)
+  total_amount: number;
 
-    @IsString()
-    receipt_path: string;
-
-    
-
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  receipt_path?: string;
 }

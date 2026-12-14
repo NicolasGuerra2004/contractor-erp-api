@@ -1,17 +1,14 @@
 import { Module } from '@nestjs/common';
-import { MaterialsService } from './materials.service';
-import { MaterialsController } from './materials.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ProjectsModule } from '../projects/projects.module';
 import { Material } from './entities/material.entity';
+import { MaterialsController } from './materials.controller';
+import { MaterialsService } from './materials.service';
 
 @Module({
+  imports: [TypeOrmModule.forFeature([Material]), ProjectsModule],
   controllers: [MaterialsController],
   providers: [MaterialsService],
-  imports: [
-    TypeOrmModule.forFeature([Material])
-  ],
-  exports: [
-    
-  ]
+  exports: [MaterialsService, TypeOrmModule],
 })
 export class MaterialsModule {}

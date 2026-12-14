@@ -1,7 +1,17 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
-import { MaterialsService } from './materials.service';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { CreateMaterialDto } from './dto/create-material.dto';
 import { UpdateMaterialDto } from './dto/update-material.dto';
+import { MaterialsService } from './materials.service';
 
 @Controller('materials')
 export class MaterialsController {
@@ -13,22 +23,28 @@ export class MaterialsController {
   }
 
   @Get()
-  findAll() {
-    return this.materialsService.findAll();
+  findAll(
+    @Query('projectId', new ParseUUIDPipe({ optional: true }))
+    projectId?: string,
+  ) {
+    return this.materialsService.findAll(projectId);
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.materialsService.findOne(+id);
+  findOne(@Param('id', ParseUUIDPipe) id: string) {
+    return this.materialsService.findOne(id);
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() updateMaterialDto: UpdateMaterialDto) {
-    return this.materialsService.update(+id, updateMaterialDto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() updateMaterialDto: UpdateMaterialDto,
+  ) {
+    return this.materialsService.update(id, updateMaterialDto);
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.materialsService.remove(+id);
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.materialsService.remove(id);
   }
 }
