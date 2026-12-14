@@ -1,0 +1,74 @@
+import {
+  Controller,
+  Get,
+  Param,
+  ParseEnumPipe,
+  ParseUUIDPipe,
+  Post,
+  Res,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { mkdirSync } from 'fs';
+import { diskStorage } from 'multer';
+import { join } from 'path';
+import { Auth } from '../auth/decorators/auth.decorator';
+import { FileFolder } from './enums/file-folder.enum';
+import { FilesService } from './files.service';
+import { fileFilter } from './helpers/file-filter.helper';
+import { fileNamer } from './helpers/file-namer.helper';
+
+@Controller('files')
+@Auth()
+export class FilesController {
+  constructor(private readonly filesService: FilesService) {}
+
+  @Post(':folder/:id')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      fileFilter,
+      limits: {
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+      },
+      storage: diskStorage({
+        destination: (req, _file, callback) => {
+          const folder = String(req.params.folder ?? '');
+          const uploadDir = join(process.cwd(), 'static', 'uploads', folder);
+          mkdirSync(uploadDir, { recursive: true });
+          callback(null, uploadDir);
+        },
+        filename: fileNamer,
+      }),
+    }),
+  )
+  uploadDocument(
+    @Param('folder', new ParseEnumPipe(FileFolder)) folder: FileFolder,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.filesService.attachDocument(folder, id, file);
+  }
+
+  @Get(':folder/:fileName')
+  downloadDocument(
+    @Param('folder', new ParseEnumPipe(FileFolder)) folder: FileFolder,
+    @Param('fileName') fileName: string,
+    @Res({ passthrough: true }) res: Response,
+  ): StreamableFile {
+    const { stream, mimeType, fileName: safeName } =
+      this.filesService.getFileStream(folder, fileName);
+
+    res.set({
+      'Content-Type': mimeType,
+      'Content-Disposition': `inline; filename="${safeName}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    });
+
+    return new StreamableFile(stream);
+  }
+}
