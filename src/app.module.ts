@@ -1,37 +1,45 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AuthModule } from './auth/auth.module';
 import { ClientsModule } from './clients/clients.module';
+import { CommonModule } from './common/common.module';
+import { envValidationSchema } from './config/env.validation';
 import { DebtsModule } from './debts/debts.module';
+import { FilesModule } from './files/files.module';
 import { InvoicesModule } from './invoices/invoices.module';
 import { MaterialsModule } from './materials/materials.module';
 import { ProjectsModule } from './projects/projects.module';
 import { ReportsModule } from './reports/reports.module';
-import { AuthModule } from './auth/auth.module';
-import { CommonModule } from './common/common.module';
-import { FilesModule } from './files/files.module';
 
 @Module({
   imports: [
-    ConfigModule.forRoot(),
-    TypeOrmModule.forRoot({
-      type: 'postgres',
-      host: process.env.DB_HOST,
-      port: +(process.env.DB_PORT ?? 5432),
-      database: process.env.DB_NAME,
-      username: process.env.DB_USERNAME,
-      password: process.env.DB_PASSWORD,
-      autoLoadEntities: true,
-      synchronize: true,
+    ConfigModule.forRoot({
+      isGlobal: true,
+      validationSchema: envValidationSchema,
     }),
+    TypeOrmModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => ({
+        type: 'postgres',
+        host: configService.getOrThrow<string>('DB_HOST'),
+        port: configService.get<number>('DB_PORT', 5432),
+        database: configService.getOrThrow<string>('DB_NAME'),
+        username: configService.getOrThrow<string>('DB_USERNAME'),
+        password: configService.getOrThrow<string>('DB_PASSWORD'),
+        autoLoadEntities: true,
+        synchronize: configService.get<string>('NODE_ENV') !== 'production',
+      }),
+    }),
+    CommonModule,
+    AuthModule,
     ClientsModule,
     ProjectsModule,
     MaterialsModule,
     InvoicesModule,
     DebtsModule,
     ReportsModule,
-    AuthModule,
-    CommonModule,
     FilesModule,
   ],
 })
