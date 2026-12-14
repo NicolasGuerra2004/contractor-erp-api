@@ -4,7 +4,6 @@ import {
   Delete,
   Get,
   Param,
-  ParseEnumPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -17,8 +16,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
+import { FindInvoicesDto } from './dto/find-invoices.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
 import { InvoiceStatus } from './enums/invoices-status.enum';
 import { InvoicesService } from './invoices.service';
@@ -46,14 +45,8 @@ export class InvoicesController {
     required: false,
     enum: InvoiceStatus,
   })
-  findAll(
-    @Query() paginationDto: PaginationDto,
-    @Query('projectId', new ParseUUIDPipe({ optional: true }))
-    projectId?: string,
-    @Query('status', new ParseEnumPipe(InvoiceStatus, { optional: true }))
-    status?: InvoiceStatus,
-  ) {
-    return this.invoicesService.findAll(paginationDto, projectId, status);
+  findAll(@Query() query: FindInvoicesDto) {
+    return this.invoicesService.findAll(query);
   }
 
   @Get('overdue')

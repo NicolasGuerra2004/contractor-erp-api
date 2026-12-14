@@ -8,12 +8,18 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
-import { LessThan, Not, QueryFailedError, Repository } from 'typeorm';
-import { PaginationDto } from '../common/dto/pagination.dto';
+import { IsNull, LessThan, Not, QueryFailedError, Repository } from 'typeorm';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
+import {
+  calculateDaysOverdue,
+  getChileTodayString,
+  toDateOnlyString,
+} from '../common/utils/date.util';
+import { parsePositiveInt } from '../common/utils/parse-positive-int.util';
 import { PaymentModality } from '../projects/enums/projects-payments.enum';
 import { ProjectsService } from '../projects/projects.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
+import { FindInvoicesDto } from './dto/find-invoices.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
 import { Invoice } from './entities/invoice.entity';
 import { InvoiceStatus } from './enums/invoices-status.enum';
@@ -48,6 +54,11 @@ export class InvoicesService {
     );
     this.validateCreditNoteRules(status, credit_note_number, credit_note_date);
 
+    const parsedIssueDate = new Date(issue_date);
+    const resolvedDueDate =
+      due_date ?? new Date(parsedIssueDate.getTime() + 30 * 86400000);
+    this.validateDates(parsedIssueDate, resolvedDueDate, credit_note_date);
+
     const project = await this.projectsService.findOneSimple(project_id);
 
     if (
@@ -75,13 +86,10 @@ export class InvoicesService {
       }
     }
 
-    const parsedIssueDate = new Date(issue_date);
-    const resolvedDueDate = due_date
-      ? new Date(due_date)
-      : new Date(parsedIssueDate.getTime() + 30 * 24 * 60 * 60 * 1000);
-
     const resolvedPaidAt =
-      status === InvoiceStatus.PAID ? (paid_at ?? new Date()) : undefined;
+      status === InvoiceStatus.PAID
+        ? (paid_at ?? new Date(getChileTodayString()))
+        : undefined;
 
     try {
       const invoice = this.invoiceRepository.create({
@@ -103,12 +111,8 @@ export class InvoicesService {
     }
   }
 
-  async findAll(
-    paginationDto: PaginationDto,
-    projectId?: string,
-    status?: InvoiceStatus,
-  ): Promise<PaginatedResponse<Invoice>> {
-    const { limit = 20, offset = 0 } = paginationDto;
+  async findAll(query: FindInvoicesDto): Promise<PaginatedResponse<Invoice>> {
+    const { limit = 20, offset = 0, projectId, status } = query;
 
     const [data, total] = await this.invoiceRepository.findAndCount({
       where: {
@@ -136,12 +140,12 @@ export class InvoicesService {
   }
 
   async findOverdue() {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getChileTodayString();
 
     const overdueInvoices = await this.invoiceRepository.find({
       where: {
         status: InvoiceStatus.PENDING,
-        due_date: LessThan(new Date(`${todayStr}T00:00:00Z`)),
+        due_date: LessThan(todayStr),
       },
       relations: {
         project: {
@@ -151,37 +155,28 @@ export class InvoicesService {
       order: { due_date: 'ASC' },
     });
 
-    return overdueInvoices.map((invoice) => ({
+    return overdueInvoices.map(({ due_date, ...invoice }) => ({
       ...invoice,
-      days_overdue: this.calculateDaysOverdue(invoice.due_date, todayStr),
+      due_date,
+      days_overdue: calculateDaysOverdue(due_date, todayStr),
     }));
   }
 
   async findOne(term: string) {
-    let invoice: Invoice | null = null;
-
-    if (isUUID(term)) {
-      invoice = await this.invoiceRepository.findOne({
-        where: { id: term },
-        relations: {
-          project: {
-            client: true,
-          },
-        },
-      });
-    } else if (!Number.isNaN(Number(term))) {
-      invoice = await this.invoiceRepository.findOne({
-        where: { sii_number: Number(term) },
-        relations: {
-          project: {
-            client: true,
-          },
-        },
-      });
-    }
+    const siiNumber = parsePositiveInt(term);
+    const invoice =
+      isUUID(term) || siiNumber !== null
+        ? await this.invoiceRepository.findOne({
+            where:
+              siiNumber !== null ? { sii_number: siiNumber } : { id: term },
+            relations: { project: { client: true } },
+          })
+        : null;
 
     if (!invoice) {
-      throw new NotFoundException(`Invoice with identifier "${term}" not found`);
+      throw new NotFoundException(
+        `Invoice with identifier "${term}" not found`,
+      );
     }
 
     return invoice;
@@ -199,9 +194,36 @@ export class InvoicesService {
     const nextInstallment =
       toUpdate.installment_number ?? currentInvoice.installment_number;
     const nextCreditNoteNumber =
-      toUpdate.credit_note_number ?? currentInvoice.credit_note_number;
+      toUpdate.credit_note_number !== undefined
+        ? toUpdate.credit_note_number
+        : currentInvoice.credit_note_number;
     const nextCreditNoteDate =
-      toUpdate.credit_note_date ?? currentInvoice.credit_note_date;
+      toUpdate.credit_note_date !== undefined
+        ? toUpdate.credit_note_date
+        : currentInvoice.credit_note_date;
+
+    if (
+      currentInvoice.status === InvoiceStatus.CANCELLED &&
+      (nextStatus !== InvoiceStatus.CANCELLED ||
+        nextNet !== currentInvoice.net_amount ||
+        nextIva !== currentInvoice.iva_amount ||
+        nextTotal !== currentInvoice.total_amount ||
+        (project_id !== undefined && project_id !== currentInvoice.project.id))
+    ) {
+      throw new BadRequestException(
+        'Cannot change the status, amounts or project of a cancelled invoice',
+      );
+    }
+
+    if (currentInvoice.sii_number != null && toUpdate.sii_number === null) {
+      throw new BadRequestException('Cannot clear an assigned SII number');
+    }
+
+    this.validateDates(
+      toUpdate.issue_date ?? currentInvoice.issue_date,
+      toUpdate.due_date ?? currentInvoice.due_date,
+      nextCreditNoteDate,
+    );
 
     this.validateAmounts(nextNet, nextIva, nextTotal);
     this.validateCreditNoteRules(
@@ -226,8 +248,7 @@ export class InvoicesService {
     if (
       nextStatus !== InvoiceStatus.CANCELLED &&
       (nextInstallment !== currentInvoice.installment_number ||
-        targetProject.id !== currentInvoice.project.id ||
-        currentInvoice.status === InvoiceStatus.CANCELLED)
+        targetProject.id !== currentInvoice.project.id)
     ) {
       const duplicate = await this.invoiceRepository.findOne({
         where: {
@@ -246,13 +267,17 @@ export class InvoicesService {
 
     const resolvedPaidAt =
       nextStatus === InvoiceStatus.PAID
-        ? (toUpdate.paid_at ?? currentInvoice.paid_at ?? new Date())
-        : toUpdate.paid_at;
+        ? (toUpdate.paid_at ??
+          currentInvoice.paid_at ??
+          new Date(getChileTodayString()))
+        : nextStatus === InvoiceStatus.PENDING
+          ? null
+          : currentInvoice.paid_at;
 
     const invoice = await this.invoiceRepository.preload({
       id,
       ...toUpdate,
-      ...(resolvedPaidAt !== undefined && { paid_at: resolvedPaidAt }),
+      paid_at: resolvedPaidAt,
       ...(project_id && { project: targetProject }),
     });
 
@@ -271,27 +296,40 @@ export class InvoicesService {
   async remove(id: string) {
     const invoice = await this.findOne(id);
 
-    if (invoice.status === InvoiceStatus.PAID) {
+    if (
+      invoice.status !== InvoiceStatus.PENDING ||
+      invoice.sii_number != null
+    ) {
       throw new BadRequestException(
-        'Cannot delete a PAID invoice; issue a credit note and mark it as CANCELLED instead',
+        'Only pending invoices without an SII number can be deleted',
       );
     }
 
-    try {
-      await this.invoiceRepository.remove(invoice);
-      return {
-        message: `Invoice #${invoice.sii_number ?? invoice.id} deleted successfully`,
-      };
-    } catch (error) {
-      this.handleDBExceptions(error);
+    const result = await this.invoiceRepository.delete({
+      id,
+      status: InvoiceStatus.PENDING,
+      sii_number: IsNull(),
+    });
+    if (!result.affected) {
+      throw new ConflictException('Invoice is no longer eligible for deletion');
     }
+    return { message: `Invoice #${id} deleted successfully` };
   }
 
-  private calculateDaysOverdue(dueDate: Date | string, todayStr: string): number {
-    const dueStr = String(dueDate).split('T')[0];
-    const dueMs = new Date(`${dueStr}T00:00:00Z`).getTime();
-    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
-    return Math.max(0, Math.floor((todayMs - dueMs) / (1000 * 60 * 60 * 24)));
+  private validateDates(
+    issueDate: Date | string,
+    dueDate: Date | string,
+    creditNoteDate?: Date | string,
+  ) {
+    const issued = toDateOnlyString(issueDate);
+    if (toDateOnlyString(dueDate) < issued) {
+      throw new BadRequestException('due_date cannot precede issue_date');
+    }
+    if (creditNoteDate && toDateOnlyString(creditNoteDate) < issued) {
+      throw new BadRequestException(
+        'credit_note_date cannot precede issue_date',
+      );
+    }
   }
 
   private validateAmounts(
@@ -309,7 +347,7 @@ export class InvoicesService {
   private validateCreditNoteRules(
     status: InvoiceStatus,
     creditNoteNumber?: number,
-    creditNoteDate?: Date,
+    creditNoteDate?: Date | string,
   ) {
     if (status === InvoiceStatus.CANCELLED) {
       if (!creditNoteNumber || !creditNoteDate) {

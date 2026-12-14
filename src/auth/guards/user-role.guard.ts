@@ -9,6 +9,7 @@ import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
 import { META_ROLES } from '../decorators/role-protected.decorator';
 import { User } from '../entities/user.entity';
+import { ValidRoles } from '../enums/valid-roles.enum';
 
 @Injectable()
 export class UserRoleGuard implements CanActivate {
@@ -17,9 +18,9 @@ export class UserRoleGuard implements CanActivate {
   canActivate(
     context: ExecutionContext,
   ): boolean | Promise<boolean> | Observable<boolean> {
-    const validRoles: string[] = this.reflector.get(
+    const validRoles = this.reflector.getAllAndOverride<ValidRoles[]>(
       META_ROLES,
-      context.getHandler(),
+      [context.getHandler(), context.getClass()],
     );
 
     if (!validRoles || validRoles.length === 0) return true;

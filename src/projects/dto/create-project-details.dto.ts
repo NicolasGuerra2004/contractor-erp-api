@@ -2,9 +2,11 @@ import {
   IsEnum,
   IsInt,
   IsNotEmpty,
-  IsOptional,
+  IsNumber,
   IsString,
+  Max,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { UnitType } from '../enums/projects-unity.enum';
 
@@ -17,8 +19,9 @@ export class CreateProjectDetailDto {
   @IsNotEmpty()
   description: string;
 
-  @IsInt()
-  @Min(1)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
   quantity: number;
 
   @IsInt()
@@ -29,7 +32,7 @@ export class CreateProjectDetailDto {
   @Min(0)
   total: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(UnitType)
   unit?: UnitType;
 }

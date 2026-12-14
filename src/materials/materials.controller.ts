@@ -16,8 +16,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { CreateMaterialDto } from './dto/create-material.dto';
+import { FindMaterialsDto } from './dto/find-materials.dto';
 import { UpdateMaterialDto } from './dto/update-material.dto';
 import { MaterialsService } from './materials.service';
 
@@ -40,13 +40,8 @@ export class MaterialsController {
   @ApiQuery({ name: 'offset', required: false, type: Number })
   @ApiQuery({ name: 'projectId', required: false, type: String })
   @ApiQuery({ name: 'search', required: false, type: String })
-  findAll(
-    @Query() paginationDto: PaginationDto,
-    @Query('projectId', new ParseUUIDPipe({ optional: true }))
-    projectId?: string,
-    @Query('search') search?: string,
-  ) {
-    return this.materialsService.findAll(paginationDto, projectId, search);
+  findAll(@Query() query: FindMaterialsDto) {
+    return this.materialsService.findAll(query);
   }
 
   @Get('project/:projectId')

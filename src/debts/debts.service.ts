@@ -7,9 +7,10 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, QueryFailedError, Repository } from 'typeorm';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
+import { getChileTodayString } from '../common/utils/date.util';
 import { CreateDebtDto } from './dto/create-debt.dto';
+import { FindDebtsDto } from './dto/find-debts.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
 import { Debt } from './entities/debt.entity';
 import { ServiceType } from './enums/service-type.enum';
@@ -24,7 +25,8 @@ export class DebtsService {
   ) {}
 
   async create(createDebtDto: CreateDebtDto) {
-    const normalizedAccount = createDebtDto.account_number?.trim() || undefined;
+    const { account_number, provider, ...fields } = createDebtDto;
+    const normalizedAccount = account_number?.trim() || null;
 
     if (createDebtDto.service_type !== ServiceType.OTRO) {
       const existingDebt = await this.debtRepository.findOne({
@@ -44,13 +46,14 @@ export class DebtsService {
 
     const resolvedPaidAt =
       createDebtDto.is_paid === true
-        ? (createDebtDto.paid_at ?? new Date())
+        ? (createDebtDto.paid_at ?? new Date(getChileTodayString()))
         : createDebtDto.paid_at;
 
     try {
       const debt = this.debtRepository.create({
-        ...createDebtDto,
+        ...fields,
         account_number: normalizedAccount,
+        provider: provider?.trim() || null,
         paid_at: resolvedPaidAt,
       });
 
@@ -61,13 +64,8 @@ export class DebtsService {
     }
   }
 
-  async findAll(
-    paginationDto: PaginationDto,
-    period?: string,
-    isPaid?: boolean,
-    serviceType?: ServiceType,
-  ): Promise<PaginatedResponse<Debt>> {
-    const { limit = 20, offset = 0 } = paginationDto;
+  async findAll(query: FindDebtsDto): Promise<PaginatedResponse<Debt>> {
+    const { limit = 20, offset = 0, period, isPaid, serviceType } = query;
 
     const [data, total] = await this.debtRepository.findAndCount({
       where: {
@@ -111,13 +109,14 @@ export class DebtsService {
 
   async update(id: string, updateDebtDto: UpdateDebtDto) {
     const currentDebt = await this.findOne(id);
+    const { account_number, provider, ...fields } = updateDebtDto;
 
     const nextServiceType =
       updateDebtDto.service_type ?? currentDebt.service_type;
     const nextPeriod = updateDebtDto.period ?? currentDebt.period;
     const nextAccount =
-      updateDebtDto.account_number !== undefined
-        ? updateDebtDto.account_number.trim() || undefined
+      account_number !== undefined
+        ? account_number?.trim() || null
         : currentDebt.account_number;
 
     if (
@@ -144,13 +143,18 @@ export class DebtsService {
     const nextIsPaid = updateDebtDto.is_paid ?? currentDebt.is_paid;
     const resolvedPaidAt =
       nextIsPaid === true
-        ? (updateDebtDto.paid_at ?? currentDebt.paid_at ?? new Date())
+        ? (updateDebtDto.paid_at ??
+          currentDebt.paid_at ??
+          new Date(getChileTodayString()))
         : updateDebtDto.paid_at;
 
     const debt = await this.debtRepository.preload({
       id,
-      ...updateDebtDto,
+      ...fields,
       account_number: nextAccount,
+      ...(provider !== undefined && {
+        provider: provider?.trim() || null,
+      }),
       ...(resolvedPaidAt !== undefined && { paid_at: resolvedPaidAt }),
     });
 

@@ -28,9 +28,9 @@ export class User {
 
   @Column('text', {
     array: true,
-    default: [ValidRoles.ADMIN],
+    default: [ValidRoles.USER],
   })
-  roles: string[];
+  roles: ValidRoles[];
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;

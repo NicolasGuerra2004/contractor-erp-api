@@ -16,6 +16,7 @@ import {
 import { basename, extname, join } from 'path';
 import { Repository } from 'typeorm';
 import { Debt } from '../debts/entities/debt.entity';
+import { Invoice } from '../invoices/entities/invoice.entity';
 import { PurchaseDocument } from '../materials/entities/purchase-document.entity';
 import { Project } from '../projects/entities/project.entity';
 import { FileFolder } from './enums/file-folder.enum';
@@ -28,6 +29,8 @@ export class FilesService {
   constructor(
     @InjectRepository(Project)
     private readonly projectRepository: Repository<Project>,
+    @InjectRepository(Invoice)
+    private readonly invoiceRepository: Repository<Invoice>,
     @InjectRepository(PurchaseDocument)
     private readonly purchaseDocumentRepository: Repository<PurchaseDocument>,
     @InjectRepository(Debt)
@@ -43,85 +46,61 @@ export class FilesService {
       throw new BadRequestException('Make sure that the file is uploaded');
     }
 
-    const savedFilePath = join(this.baseUploadPath, folder, file.filename);
-    if (!this.hasValidMagicBytes(savedFilePath, file.mimetype)) {
-      this.deletePhysicalFile(folder, file.filename);
-      throw new BadRequestException(
-        'File signature does not match a valid PDF, JPG, PNG, or WEBP file',
-      );
-    }
-
     const publicRoute = `/api/v1/files/${folder}/${file.filename}`;
-
     try {
-      if (folder === FileFolder.PROJECTS) {
-        const project = await this.projectRepository.findOneBy({ id: entityId });
-        if (!project) {
-          this.deletePhysicalFile(folder, file.filename);
-          throw new NotFoundException(`Project with id "${entityId}" not found`);
-        }
-
-        const previousPath = project.pdf_path;
-        project.pdf_path = publicRoute;
-        await this.projectRepository.save(project);
-        this.cleanupOldRoute(previousPath);
-
-        return {
-          entity: 'project',
-          id: project.id,
-          file_name: file.filename,
-          url: publicRoute,
-        };
+      const savedFilePath = join(this.baseUploadPath, folder, file.filename);
+      if (!this.hasValidMagicBytes(savedFilePath, file.mimetype)) {
+        throw new BadRequestException(
+          'File signature does not match a valid PDF, JPG, PNG, or WEBP file',
+        );
       }
 
-      if (folder === FileFolder.PURCHASES) {
-        const document = await this.purchaseDocumentRepository.findOneBy({
-          id: entityId,
-        });
-        if (!document) {
-          this.deletePhysicalFile(folder, file.filename);
-          throw new NotFoundException(
-            `Purchase document with id "${entityId}" not found`,
-          );
-        }
-
-        const previousPath = document.receipt_path;
-        document.receipt_path = publicRoute;
-        await this.purchaseDocumentRepository.save(document);
-        this.cleanupOldRoute(previousPath);
-
-        return {
-          entity: 'purchase_document',
-          id: document.id,
-          file_name: file.filename,
-          url: publicRoute,
-        };
-      }
-
-      const debt = await this.debtRepository.findOneBy({ id: entityId });
-      if (!debt) {
-        this.deletePhysicalFile(folder, file.filename);
-        throw new NotFoundException(`Debt with id "${entityId}" not found`);
-      }
-
-      const previousPath = debt.receipt_path;
-      debt.receipt_path = publicRoute;
-      await this.debtRepository.save(debt);
-      this.cleanupOldRoute(previousPath);
-
+      const { entity, previousPath } = await this.updateDocumentPath(
+        folder,
+        entityId,
+        publicRoute,
+      );
+      this.cleanupOldRoute(folder, previousPath);
       return {
-        entity: 'debt',
-        id: debt.id,
+        entity,
+        id: entityId,
         file_name: file.filename,
         url: publicRoute,
       };
     } catch (error) {
-      if (error instanceof NotFoundException) {
-        throw error;
-      }
       this.deletePhysicalFile(folder, file.filename);
       throw error;
     }
+  }
+
+  private async updateDocumentPath(
+    folder: FileFolder,
+    id: string,
+    url: string,
+  ) {
+    if (folder === FileFolder.PROJECTS || folder === FileFolder.INVOICES) {
+      const isProject = folder === FileFolder.PROJECTS;
+      const entity = isProject ? 'project' : 'invoice';
+      const repository = isProject
+        ? this.projectRepository
+        : this.invoiceRepository;
+      const record = await repository.findOneBy({ id });
+      if (!record)
+        throw new NotFoundException(`${entity} with id "${id}" not found`);
+      await repository.update(id, { pdf_path: url });
+      return { entity, previousPath: record.pdf_path };
+    }
+
+    const isPurchase = folder === FileFolder.PURCHASES;
+    const entity = isPurchase ? 'purchase_document' : 'debt';
+    const repository = isPurchase
+      ? this.purchaseDocumentRepository
+      : this.debtRepository;
+    const record = await repository.findOneBy({ id });
+    if (!record)
+      throw new NotFoundException(`${entity} with id "${id}" not found`);
+    await repository.update(id, { receipt_path: url });
+    return { entity, previousPath: record.receipt_path };
   }
 
   getFileStream(folder: FileFolder, rawFileName: string) {
@@ -215,13 +194,10 @@ export class FilesService {
     }
   }
 
-  private cleanupOldRoute(oldRoute?: string) {
+  private cleanupOldRoute(folder: FileFolder, oldRoute?: string) {
     if (!oldRoute) return;
-    const parts = oldRoute.split('/');
-    const fileName = parts[parts.length - 1];
-    const folder = parts[parts.length - 2] as FileFolder;
-
-    if (Object.values(FileFolder).includes(folder) && fileName) {
+    const fileName = basename(oldRoute);
+    if (oldRoute === `/api/v1/files/${folder}/${fileName}`) {
       this.deletePhysicalFile(folder, fileName);
     }
   }
@@ -232,7 +208,9 @@ export class FilesService {
       try {
         unlinkSync(targetPath);
       } catch (error) {
-        this.logger.warn(`Could not delete file ${targetPath}: ${String(error)}`);
+        this.logger.warn(
+          `Could not delete file ${targetPath}: ${String(error)}`,
+        );
       }
     }
   }

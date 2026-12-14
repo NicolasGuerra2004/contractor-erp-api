@@ -4,8 +4,6 @@ import {
   Delete,
   Get,
   Param,
-  ParseBoolPipe,
-  ParseEnumPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -18,9 +16,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { DebtsService } from './debts.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
+import { FindDebtsDto } from './dto/find-debts.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
 import { ServiceType } from './enums/service-type.enum';
 
@@ -48,14 +46,8 @@ export class DebtsController {
     required: false,
     enum: ServiceType,
   })
-  findAll(
-    @Query() paginationDto: PaginationDto,
-    @Query('period') period?: string,
-    @Query('isPaid', new ParseBoolPipe({ optional: true })) isPaid?: boolean,
-    @Query('serviceType', new ParseEnumPipe(ServiceType, { optional: true }))
-    serviceType?: ServiceType,
-  ) {
-    return this.debtsService.findAll(paginationDto, period, isPaid, serviceType);
+  findAll(@Query() query: FindDebtsDto) {
+    return this.debtsService.findAll(query);
   }
 
   @Get('pending')

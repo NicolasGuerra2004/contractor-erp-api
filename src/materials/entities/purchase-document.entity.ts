@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -10,6 +11,14 @@ import { PurchaseDocumentType } from '../enums/purchase-document-type.enum';
 import { Material } from './material.entity';
 
 @Entity('purchase_documents')
+@Index(
+  'uq_purchase_document_supplier',
+  ['supplier_rut', 'document_type', 'document_number'],
+  {
+    unique: true,
+    where: '"supplier_rut" IS NOT NULL',
+  },
+)
 export class PurchaseDocument {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -30,8 +39,8 @@ export class PurchaseDocument {
   @Column('varchar', { length: 15, nullable: true })
   supplier_rut?: string;
 
-  @Column('date')
-  purchase_date: Date;
+  @Column({ type: 'date', utc: true })
+  purchase_date: Date | string;
 
   @Column('int')
   net_amount: number;

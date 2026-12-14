@@ -1,13 +1,42 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Between, Repository } from 'typeorm';
 import { ClientsService } from '../clients/clients.service';
+import {
+  calculateDaysOverdue,
+  getChileTodayString,
+  toDateOnlyString,
+} from '../common/utils/date.util';
+import { Debt } from '../debts/entities/debt.entity';
 import { Invoice } from '../invoices/entities/invoice.entity';
 import { InvoiceStatus } from '../invoices/enums/invoices-status.enum';
 import { PurchaseDocument } from '../materials/entities/purchase-document.entity';
 import { PurchaseDocumentType } from '../materials/enums/purchase-document-type.enum';
 import { Project } from '../projects/entities/project.entity';
+import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import { ProjectsService } from '../projects/projects.service';
+
+const amountFields = { net_amount: true, iva_amount: true, total_amount: true };
+
+type Amounts = Pick<Invoice, keyof typeof amountFields>;
+
+function sumAmounts(documents: Amounts[]) {
+  return documents.reduce(
+    (totals, doc) => ({
+      net: totals.net + doc.net_amount,
+      iva: totals.iva + doc.iva_amount,
+      total: totals.total + doc.total_amount,
+    }),
+    { net: 0, iva: 0, total: 0 },
+  );
+}
+
+function monthRange(period: string) {
+  const first = new Date(`${period}-01`);
+  const last = new Date(first);
+  last.setUTCMonth(first.getUTCMonth() + 1, 0);
+  return Between(toDateOnlyString(first), toDateOnlyString(last));
+}
 
 @Injectable()
 export class ReportsService {
@@ -20,6 +49,8 @@ export class ReportsService {
     private readonly purchaseDocumentRepository: Repository<PurchaseDocument>,
     @InjectRepository(Invoice)
     private readonly invoiceRepository: Repository<Invoice>,
+    @InjectRepository(Debt)
+    private readonly debtRepository: Repository<Debt>,
   ) {}
 
   async getProjectFinancialSummary(term: string) {
@@ -76,6 +107,7 @@ export class ReportsService {
         paid_total: paidTotal,
         pending_collection: invoicedTotal - paidTotal,
         pending_to_invoice_net: Math.max(0, project.total_net - invoicedNet),
+        over_budget_net: Math.max(0, invoicedNet - project.total_net),
       },
     };
   }
@@ -141,9 +173,7 @@ export class ReportsService {
   }
 
   async getCollectionsSummary() {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
-
+    const today = getChileTodayString();
     const pendingInvoices = await this.invoiceRepository.find({
       where: { status: InvoiceStatus.PENDING },
       relations: {
@@ -154,23 +184,8 @@ export class ReportsService {
       order: { due_date: 'ASC' },
     });
 
-    let totalReceivable = 0;
-    let totalOverdue = 0;
-
     const items = pendingInvoices.map((invoice) => {
-      const dueStr = String(invoice.due_date).split('T')[0];
-      const dueMs = new Date(`${dueStr}T00:00:00Z`).getTime();
-      const daysOverdue = Math.max(
-        0,
-        Math.floor((todayMs - dueMs) / (1000 * 60 * 60 * 24)),
-      );
-      const isOverdue = daysOverdue > 0;
-
-      totalReceivable += invoice.total_amount;
-      if (isOverdue) {
-        totalOverdue += invoice.total_amount;
-      }
-
+      const daysOverdue = calculateDaysOverdue(invoice.due_date, today);
       return {
         invoice_id: invoice.id,
         sii_number: invoice.sii_number,
@@ -178,7 +193,7 @@ export class ReportsService {
         installment_number: invoice.installment_number,
         issue_date: invoice.issue_date,
         due_date: invoice.due_date,
-        is_overdue: isOverdue,
+        is_overdue: daysOverdue > 0,
         days_overdue: daysOverdue,
         net_amount: invoice.net_amount,
         iva_amount: invoice.iva_amount,
@@ -197,110 +212,156 @@ export class ReportsService {
       };
     });
 
+    return { summary: this.summarizeCollections(items), items };
+  }
+
+  private summarizeCollections(items: (Amounts & { is_overdue: boolean })[]) {
+    const overdue = items.filter((item) => item.is_overdue);
+    const receivableAmounts = sumAmounts(items);
+    const overdueAmounts = sumAmounts(overdue);
     return {
-      summary: {
-        pending_count: items.length,
-        overdue_count: items.filter((item) => item.is_overdue).length,
-        total_receivable: totalReceivable,
-        total_overdue: totalOverdue,
+      pending_count: items.length,
+      overdue_count: overdue.length,
+      total_receivable: receivableAmounts.total,
+      total_receivable_net: receivableAmounts.net,
+      total_receivable_iva: receivableAmounts.iva,
+      total_overdue: overdueAmounts.total,
+      total_overdue_net: overdueAmounts.net,
+      total_overdue_iva: overdueAmounts.iva,
+    };
+  }
+
+  async getMonthlyDashboard(period: string) {
+    const today = getChileTodayString();
+    const [projectCounts, { issued, tax }, payments, debts, pending] =
+      await Promise.all([
+        this.projectRepository
+          .createQueryBuilder('project')
+          .select('project.status', 'status')
+          .addSelect('COUNT(*)', 'count')
+          .groupBy('project.status')
+          .getRawMany<{ status: ProjectStatus; count: string }>(),
+        this.getMonthlyFigures(period),
+        this.invoiceRepository.find({
+          select: amountFields,
+          where: { status: InvoiceStatus.PAID, paid_at: monthRange(period) },
+        }),
+        this.debtRepository.find({
+          select: { amount: true, is_paid: true },
+          where: { period },
+        }),
+        this.invoiceRepository.find({
+          select: { ...amountFields, due_date: true },
+          where: { status: InvoiceStatus.PENDING },
+        }),
+      ]);
+
+    const projects = {
+      [ProjectStatus.PENDING]: 0,
+      [ProjectStatus.COMPLETED]: 0,
+      [ProjectStatus.CANCELLED]: 0,
+    };
+    for (const row of projectCounts) projects[row.status] = Number(row.count);
+
+    const paid = sumAmounts(payments);
+    const expenses = {
+      paid_count: 0,
+      paid_amount: 0,
+      pending_count: 0,
+      pending_amount: 0,
+    };
+    for (const debt of debts) {
+      if (debt.is_paid) {
+        expenses.paid_count++;
+        expenses.paid_amount += debt.amount;
+      } else {
+        expenses.pending_count++;
+        expenses.pending_amount += debt.amount;
+      }
+    }
+
+    return {
+      period,
+      projects,
+      billing: {
+        issued_net: issued.net,
+        issued_total: issued.total,
+        paid_net: paid.net,
+        paid_total: paid.total,
       },
-      items,
+      purchases: tax.purchases,
+      debts: expenses,
+      collections: this.summarizeCollections(
+        pending.map(({ due_date, ...amounts }) => ({
+          ...amounts,
+          is_overdue: calculateDaysOverdue(due_date, today) > 0,
+        })),
+      ),
+      tax_balance: tax.tax_balance,
     };
   }
 
   async getMonthlyTaxSummary(period: string) {
-    const issuedInvoices = await this.invoiceRepository
-      .createQueryBuilder('invoice')
-      .where("TO_CHAR(invoice.issue_date, 'YYYY-MM') = :period", { period })
-      .getMany();
+    const { tax } = await this.getMonthlyFigures(period);
+    return tax;
+  }
 
-    const creditNotes = await this.invoiceRepository
-      .createQueryBuilder('invoice')
-      .where("TO_CHAR(invoice.credit_note_date, 'YYYY-MM') = :period", {
-        period,
-      })
-      .andWhere('invoice.status = :cancelled', {
-        cancelled: InvoiceStatus.CANCELLED,
-      })
-      .getMany();
-
-    const purchaseDocuments = await this.purchaseDocumentRepository
-      .createQueryBuilder('doc')
-      .where("TO_CHAR(doc.purchase_date, 'YYYY-MM') = :period", { period })
-      .getMany();
-
+  private async getMonthlyFigures(period: string) {
+    const [issuedInvoices, creditNotes, purchaseDocuments] = await Promise.all([
+      this.invoiceRepository.find({
+        select: { ...amountFields, status: true },
+        where: { issue_date: monthRange(period) },
+      }),
+      this.invoiceRepository.find({
+        select: amountFields,
+        where: {
+          status: InvoiceStatus.CANCELLED,
+          credit_note_date: monthRange(period),
+        },
+      }),
+      this.purchaseDocumentRepository.find({
+        select: { ...amountFields, document_type: true },
+        where: { purchase_date: monthRange(period) },
+      }),
+    ]);
     const creditDocuments = purchaseDocuments.filter(
       (doc) => doc.document_type === PurchaseDocumentType.INVOICE,
     );
-
-    const grossSalesNet = issuedInvoices.reduce(
-      (acc, inv) => acc + inv.net_amount,
-      0,
-    );
-    const grossIvaDebit = issuedInvoices.reduce(
-      (acc, inv) => acc + inv.iva_amount,
-      0,
-    );
-    const grossSalesTotal = issuedInvoices.reduce(
-      (acc, inv) => acc + inv.total_amount,
-      0,
-    );
-
-    const creditNotesNet = creditNotes.reduce(
-      (acc, inv) => acc + inv.net_amount,
-      0,
-    );
-    const creditNotesIva = creditNotes.reduce(
-      (acc, inv) => acc + inv.iva_amount,
-      0,
-    );
-    const creditNotesTotal = creditNotes.reduce(
-      (acc, inv) => acc + inv.total_amount,
-      0,
-    );
-
-    const netSales = grossSalesNet - creditNotesNet;
-    const ivaDebit = grossIvaDebit - creditNotesIva;
-    const totalSales = grossSalesTotal - creditNotesTotal;
-
-    const netPurchases = purchaseDocuments.reduce(
-      (acc, doc) => acc + doc.net_amount,
-      0,
-    );
-    const ivaCredit = creditDocuments.reduce(
-      (acc, doc) => acc + doc.iva_amount,
-      0,
-    );
-    const totalPurchases = purchaseDocuments.reduce(
-      (acc, doc) => acc + doc.total_amount,
-      0,
-    );
-
+    const sales = sumAmounts(issuedInvoices);
+    const notes = sumAmounts(creditNotes);
+    const purchases = sumAmounts(purchaseDocuments);
+    const ivaDebit = sales.iva - notes.iva;
+    const ivaCredit = sumAmounts(creditDocuments).iva;
     const ivaBalance = ivaDebit - ivaCredit;
 
-    return {
+    const tax = {
       period,
       disclaimer:
         'Estimación administrativa basada en documentos registrados; validar saldos remanentes con contador.',
       sales: {
         invoices_count: issuedInvoices.length,
         credit_notes_count: creditNotes.length,
-        net_amount: netSales,
+        net_amount: sales.net - notes.net,
         iva_debit: ivaDebit,
-        total_amount: totalSales,
+        total_amount: sales.total - notes.total,
       },
       purchases: {
         documents_count: purchaseDocuments.length,
         credit_invoices_count: creditDocuments.length,
-        net_amount: netPurchases,
+        net_amount: purchases.net,
         iva_credit: ivaCredit,
-        total_amount: totalPurchases,
+        total_amount: purchases.total,
       },
       tax_balance: {
-        estimated_iva_to_pay: ivaBalance > 0 ? ivaBalance : 0,
-        estimated_iva_remaining_credit:
-          ivaBalance < 0 ? Math.abs(ivaBalance) : 0,
+        estimated_iva_to_pay: Math.max(0, ivaBalance),
+        estimated_iva_remaining_credit: Math.max(0, -ivaBalance),
       },
     };
+    const issued = sumAmounts(
+      issuedInvoices.filter(
+        (invoice) => invoice.status !== InvoiceStatus.CANCELLED,
+      ),
+    );
+    return { issued, tax };
   }
 }

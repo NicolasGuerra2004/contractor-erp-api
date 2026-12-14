@@ -11,6 +11,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
 import { Repository } from 'typeorm';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { CreateUserDto } from './dto/create-user.dto';
 import { LoginUserDto } from './dto/login-user.dto';
 import { User } from './entities/user.entity';
@@ -50,7 +51,7 @@ export class AuthService implements OnModuleInit {
 
     const adminUser = this.userRepository.create({
       email: adminEmail,
-      password: bcrypt.hashSync(adminPassword, 10),
+      password: await bcrypt.hash(adminPassword, 10),
       full_name: adminName,
       roles: [ValidRoles.ADMIN],
     });
@@ -65,8 +66,8 @@ export class AuthService implements OnModuleInit {
 
       const user = this.userRepository.create({
         ...userData,
-        password: bcrypt.hashSync(password, 10),
-        roles: roles && roles.length > 0 ? roles : [ValidRoles.ADMIN],
+        password: await bcrypt.hash(password, 10),
+        roles: roles?.length ? roles : [ValidRoles.USER],
       });
 
       await this.userRepository.save(user);
@@ -96,7 +97,7 @@ export class AuthService implements OnModuleInit {
       },
     });
 
-    if (!user || !bcrypt.compareSync(password, user.password)) {
+    if (!user || !(await bcrypt.compare(password, user.password))) {
       throw new UnauthorizedException('Credentials are not valid');
     }
 
@@ -112,7 +113,31 @@ export class AuthService implements OnModuleInit {
     };
   }
 
-  checkAuthStatus(user: User) {
+  async changePassword(
+    id: string,
+    { currentPassword, newPassword }: ChangePasswordDto,
+  ) {
+    const user = await this.userRepository.findOne({
+      where: { id, is_active: true },
+      select: { id: true, password: true },
+    });
+    if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+
+    const result = await this.userRepository.update(
+      { id, password: user.password, is_active: true },
+      { password: await bcrypt.hash(newPassword, 10) },
+    );
+    if (!result.affected) {
+      throw new UnauthorizedException('Credentials are no longer valid');
+    }
+
+    return { message: 'Password changed successfully' };
+  }
+
+  checkAuthStatus(currentUser: User) {
+    const { password: _, ...user } = currentUser;
     return {
       ...user,
       token: this.getJwtToken({ id: user.id }),

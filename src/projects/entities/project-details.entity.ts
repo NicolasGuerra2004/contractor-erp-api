@@ -21,7 +21,14 @@ export class ProjectDetail {
   @Column('text')
   description: string;
 
-  @Column('int')
+  @Column('numeric', {
+    precision: 10,
+    scale: 2,
+    transformer: {
+      to: (value: number) => value,
+      from: (value: string) => Number(value),
+    },
+  })
   quantity: number;
 
   @Column('int')

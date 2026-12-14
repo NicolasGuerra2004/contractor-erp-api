@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Param,
@@ -18,8 +19,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { isEnum, isUUID } from 'class-validator';
 import type { Response } from 'express';
-import { mkdirSync } from 'fs';
+import { mkdir } from 'fs';
 import { diskStorage } from 'multer';
 import { join } from 'path';
 import { Auth } from '../auth/decorators/auth.decorator';
@@ -59,10 +61,21 @@ export class FilesController {
       },
       storage: diskStorage({
         destination: (req, _file, callback) => {
-          const folder = String(req.params.folder ?? '');
+          const { folder, id } = req.params;
+          if (
+            typeof folder !== 'string' ||
+            !isEnum(folder, FileFolder) ||
+            !isUUID(id)
+          ) {
+            return callback(
+              new BadRequestException('Invalid upload folder or entity ID'),
+              '',
+            );
+          }
           const uploadDir = join(process.cwd(), 'static', 'uploads', folder);
-          mkdirSync(uploadDir, { recursive: true });
-          callback(null, uploadDir);
+          mkdir(uploadDir, { recursive: true }, (error) =>
+            callback(error, uploadDir),
+          );
         },
         filename: fileNamer,
       }),
@@ -83,8 +96,11 @@ export class FilesController {
     @Param('fileName') fileName: string,
     @Res({ passthrough: true }) res: Response,
   ): StreamableFile {
-    const { stream, mimeType, fileName: safeName } =
-      this.filesService.getFileStream(folder, fileName);
+    const {
+      stream,
+      mimeType,
+      fileName: safeName,
+    } = this.filesService.getFileStream(folder, fileName);
 
     res.set({
       'Content-Type': mimeType,

@@ -32,7 +32,7 @@ export class Project {
   @Column('varchar', { nullable: true })
   assignee?: string;
 
-  @Column('date')
+  @Column({ type: 'date', utc: true })
   date: Date;
 
   @Column({

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  NotFoundException,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -15,7 +16,10 @@ describe('InvoicesService', () => {
   let service: InvoicesService;
   let invoiceRepository: {
     findOne: jest.Mock;
-    remove: jest.Mock;
+    delete: jest.Mock;
+    preload: jest.Mock;
+    save: jest.Mock;
+    find: jest.Mock;
   };
   let projectsService: {
     findOneSimple: jest.Mock;
@@ -24,7 +28,10 @@ describe('InvoicesService', () => {
   beforeEach(async () => {
     invoiceRepository = {
       findOne: jest.fn(),
-      remove: jest.fn(),
+      delete: jest.fn(),
+      preload: jest.fn((data) => data),
+      save: jest.fn(),
+      find: jest.fn(),
     };
     projectsService = {
       findOneSimple: jest.fn(),
@@ -104,15 +111,118 @@ describe('InvoicesService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('does not delete a paid invoice', async () => {
-    invoiceRepository.findOne.mockResolvedValue({
-      id: '123e4567-e89b-12d3-a456-426614174000',
-      status: InvoiceStatus.PAID,
-    });
+  const id = '123e4567-e89b-12d3-a456-426614174000';
+  const existing = {
+    id,
+    installment_number: 1,
+    status: InvoiceStatus.PAID,
+    issue_date: '2025-01-01',
+    net_amount: 100,
+    iva_amount: 19,
+    total_amount: 119,
+    due_date: '2025-01-31',
+    paid_at: '2025-01-15',
+    project: {
+      id: 'project-id',
+      payment_modality: PaymentModality.SINGLE_PAYMENT,
+    },
+  };
 
+  it.each([
+    { due_date: new Date('2024-12-31') },
+    {
+      status: InvoiceStatus.CANCELLED,
+      credit_note_number: 1,
+      credit_note_date: new Date('2024-12-31'),
+    },
+  ])(
+    'rejects dates earlier than the issue date on create and patch',
+    async (fields) => {
+      await expect(service.create(createDto(fields))).rejects.toThrow(
+        BadRequestException,
+      );
+      invoiceRepository.findOne.mockResolvedValue(existing);
+      await expect(service.update(id, fields)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(invoiceRepository.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it('checks unchanged due dates against a new issue date', async () => {
+    invoiceRepository.findOne.mockResolvedValue(existing);
     await expect(
-      service.remove('123e4567-e89b-12d3-a456-426614174000'),
+      service.update(id, { issue_date: new Date('2025-02-01') }),
     ).rejects.toThrow(BadRequestException);
-    expect(invoiceRepository.remove).not.toHaveBeenCalled();
+  });
+
+  it('clears the stored payment date when a paid invoice returns to pending', async () => {
+    invoiceRepository.findOne.mockResolvedValue(existing);
+    await service.update(id, { status: InvoiceStatus.PENDING });
+    expect(invoiceRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ status: InvoiceStatus.PENDING, paid_at: null }),
+    );
+  });
+
+  it.each([
+    { status: InvoiceStatus.PAID },
+    { status: InvoiceStatus.PENDING },
+    { net_amount: 200, total_amount: 219 },
+    { project_id: 'other' },
+  ])('keeps cancelled invoices immutable for %j', async (fields) => {
+    invoiceRepository.findOne.mockResolvedValue({
+      ...existing,
+      status: InvoiceStatus.CANCELLED,
+      credit_note_number: 1,
+      credit_note_date: '2025-01-02',
+    });
+    await expect(service.update(id, fields)).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(invoiceRepository.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: InvoiceStatus.PAID },
+    { status: InvoiceStatus.CANCELLED },
+    { status: InvoiceStatus.PENDING, sii_number: 42 },
+  ])('does not delete protected invoices %j', async (fields) => {
+    invoiceRepository.findOne.mockResolvedValue({ id, ...fields });
+    await expect(service.remove(id)).rejects.toThrow(BadRequestException);
+    expect(invoiceRepository.delete).not.toHaveBeenCalled();
+  });
+
+  it('only deletes a pending invoice without an SII number', async () => {
+    invoiceRepository.findOne.mockResolvedValue({
+      id,
+      status: InvoiceStatus.PENDING,
+      sii_number: null,
+    });
+    invoiceRepository.delete.mockResolvedValue({ affected: 1 });
+    await service.remove(id);
+    expect(invoiceRepository.delete).toHaveBeenCalledWith({
+      id,
+      status: InvoiceStatus.PENDING,
+      sii_number: expect.objectContaining({ type: 'isNull' }),
+    });
+  });
+
+  it('skips invalid numeric identifiers before querying postgres', async () => {
+    await expect(service.findOne('1e2')).rejects.toThrow(NotFoundException);
+    expect(invoiceRepository.findOne).not.toHaveBeenCalled();
+  });
+
+  it('uses the Santiago date when querying overdue invoices', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2025-07-01T03:59:59Z'));
+    try {
+      invoiceRepository.find.mockResolvedValue([{ due_date: '2025-06-29' }]);
+      const result = await service.findOverdue();
+      expect(result[0].days_overdue).toBe(1);
+      expect(
+        invoiceRepository.find.mock.calls[0][0].where.due_date.value,
+      ).toEqual('2025-06-30');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

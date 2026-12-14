@@ -11,6 +11,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { IsChileanRut } from '../../common/decorators/is-chilean-rut.decorator';
@@ -18,7 +19,7 @@ import { PurchaseDocumentType } from '../enums/purchase-document-type.enum';
 import { CreateMaterialAllocationDto } from './create-material-allocation.dto';
 
 export class CreateMaterialDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(PurchaseDocumentType)
   document_type?: PurchaseDocumentType;
 
@@ -53,11 +54,6 @@ export class CreateMaterialDto {
   @IsInt()
   @Min(0)
   total_amount: number;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  receipt_path?: string;
 
   @IsOptional()
   @IsString()

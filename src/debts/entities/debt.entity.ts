@@ -19,18 +19,18 @@ export class Debt {
   service_type: ServiceType;
 
   @Column('varchar', { length: 100, nullable: true })
-  provider?: string;
+  provider?: string | null;
 
   @Column('varchar', { length: 50, nullable: true })
-  account_number?: string;
+  account_number?: string | null;
 
   @Column('varchar', { length: 7 })
   period: string;
 
-  @Column('date')
+  @Column({ type: 'date', utc: true })
   due_date: Date;
 
-  @Column('date', { nullable: true })
+  @Column({ type: 'date', utc: true, nullable: true })
   paid_at?: Date;
 
   @Column('int')

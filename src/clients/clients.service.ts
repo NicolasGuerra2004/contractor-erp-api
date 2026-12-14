@@ -9,10 +9,10 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { ILike, QueryFailedError, Repository } from 'typeorm';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { cleanRut } from '../common/utils/rut.util';
 import { CreateClientDto } from './dto/create-client.dto';
+import { FindClientsDto } from './dto/find-clients.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
 import { Client } from './entities/client.entity';
 
@@ -25,11 +25,11 @@ export class ClientsService {
     private readonly clientRepository: Repository<Client>,
   ) {}
 
-  async create(createClientDto: CreateClientDto) {
+  async create({ rut, ...fields }: CreateClientDto) {
     try {
       const client = this.clientRepository.create({
-        ...createClientDto,
-        rut: cleanRut(createClientDto.rut),
+        ...fields,
+        rut: cleanRut(rut),
       });
 
       await this.clientRepository.save(client);
@@ -39,11 +39,8 @@ export class ClientsService {
     }
   }
 
-  async findAll(
-    paginationDto: PaginationDto,
-    search?: string,
-  ): Promise<PaginatedResponse<Client>> {
-    const { limit = 20, offset = 0 } = paginationDto;
+  async findAll(query: FindClientsDto): Promise<PaginatedResponse<Client>> {
+    const { limit = 20, offset = 0, search } = query;
     const trimmedSearch = search?.trim();
 
     const [data, total] = await this.clientRepository.findAndCount({
@@ -96,13 +93,11 @@ export class ClientsService {
     return client;
   }
 
-  async update(id: string, updateClientDto: UpdateClientDto) {
+  async update(id: string, { rut, ...fields }: UpdateClientDto) {
     const client = await this.clientRepository.preload({
       id,
-      ...updateClientDto,
-      ...(updateClientDto.rut && {
-        rut: cleanRut(updateClientDto.rut),
-      }),
+      ...fields,
+      ...(rut && { rut: cleanRut(rut) }),
     });
 
     if (!client) {
@@ -133,9 +128,7 @@ export class ClientsService {
       const driverError = error.driverError as { code?: string };
 
       if (driverError?.code === '23505') {
-        throw new ConflictException(
-          'A client with that RUT already exists',
-        );
+        throw new ConflictException('A client with that RUT already exists');
       }
 
       if (driverError?.code === '23503') {

@@ -1,12 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
-
-const ALLOWED_MIME_TYPES = [
-  'application/pdf',
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-];
+import { fileExtensions } from './file-namer.helper';
 
 export const fileFilter = (
   _req: Request,
@@ -17,7 +11,7 @@ export const fileFilter = (
     return callback(new BadRequestException('File is empty'), false);
   }
 
-  if (!ALLOWED_MIME_TYPES.includes(file.mimetype)) {
+  if (!fileExtensions.has(file.mimetype)) {
     return callback(
       new BadRequestException(
         'Invalid file type. Allowed formats: PDF, JPG, PNG, WEBP',

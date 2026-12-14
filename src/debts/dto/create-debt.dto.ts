@@ -4,12 +4,12 @@ import {
   IsDate,
   IsEnum,
   IsInt,
-  IsNotEmpty,
   IsOptional,
   IsPositive,
   IsString,
   Matches,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 import { ServiceType } from '../enums/service-type.enum';
 
@@ -19,15 +19,13 @@ export class CreateDebtDto {
 
   @IsOptional()
   @IsString()
-  @IsNotEmpty()
   @MaxLength(100)
-  provider?: string;
+  provider?: string | null;
 
   @IsOptional()
   @IsString()
-  @IsNotEmpty()
   @MaxLength(50)
-  account_number?: string;
+  account_number?: string | null;
 
   @IsString()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
@@ -46,16 +44,11 @@ export class CreateDebtDto {
   @IsPositive()
   amount: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
   is_paid?: boolean;
 
   @IsOptional()
   @IsString()
   description?: string;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  receipt_path?: string;
 }

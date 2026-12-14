@@ -16,9 +16,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { CreateProjectDto } from './dto/create-project.dto';
+import { FindProjectsDto } from './dto/find-projects.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import { ProjectStatus } from './enums/projects-status.enum';
 import { ProjectsService } from './projects.service';
 
 @Controller('projects')
@@ -39,11 +40,9 @@ export class ProjectsController {
   @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiQuery({ name: 'offset', required: false, type: Number })
   @ApiQuery({ name: 'search', required: false, type: String })
-  findAll(
-    @Query() paginationDto: PaginationDto,
-    @Query('search') search?: string,
-  ) {
-    return this.projectsService.findAll(paginationDto, search);
+  @ApiQuery({ name: 'status', required: false, enum: ProjectStatus })
+  findAll(@Query() query: FindProjectsDto) {
+    return this.projectsService.findAll(query);
   }
 
   @Get(':term')

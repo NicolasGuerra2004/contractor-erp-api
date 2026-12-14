@@ -8,16 +8,17 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, ILike, QueryFailedError, Repository } from 'typeorm';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { cleanRut } from '../common/utils/rut.util';
 import { Project } from '../projects/entities/project.entity';
 import { ProjectsService } from '../projects/projects.service';
 import { CreateMaterialAllocationDto } from './dto/create-material-allocation.dto';
 import { CreateMaterialDto } from './dto/create-material.dto';
+import { FindMaterialsDto } from './dto/find-materials.dto';
 import { UpdateMaterialDto } from './dto/update-material.dto';
 import { Material } from './entities/material.entity';
 import { PurchaseDocument } from './entities/purchase-document.entity';
+import { PurchaseDocumentType } from './enums/purchase-document-type.enum';
 
 @Injectable()
 export class MaterialsService {
@@ -42,6 +43,13 @@ export class MaterialsService {
     );
     this.validateAllocationsSum(allocations, documentData.net_amount);
 
+    const documentNumber = documentData.document_number.trim();
+    const supplierRut = documentData.supplier_rut
+      ? cleanRut(documentData.supplier_rut)
+      : undefined;
+    const documentType =
+      documentData.document_type ?? PurchaseDocumentType.INVOICE;
+    await this.ensureUniqueDocument(supplierRut, documentType, documentNumber);
     const resolvedAllocations = await this.resolveAllocations(allocations);
 
     try {
@@ -49,10 +57,9 @@ export class MaterialsService {
         async (manager) => {
           const document = manager.create(PurchaseDocument, {
             ...documentData,
-            document_number: documentData.document_number.trim(),
-            ...(documentData.supplier_rut && {
-              supplier_rut: cleanRut(documentData.supplier_rut),
-            }),
+            document_number: documentNumber,
+            document_type: documentType,
+            supplier_rut: supplierRut,
             allocations: resolvedAllocations.map(({ project, allocation }) =>
               manager.create(Material, {
                 description: allocation.description.trim(),
@@ -73,11 +80,9 @@ export class MaterialsService {
   }
 
   async findAll(
-    paginationDto: PaginationDto,
-    projectId?: string,
-    search?: string,
+    query: FindMaterialsDto,
   ): Promise<PaginatedResponse<PurchaseDocument>> {
-    const { limit = 20, offset = 0 } = paginationDto;
+    const { limit = 20, offset = 0, projectId, search } = query;
     const trimmedSearch = search?.trim();
 
     const baseFilter = projectId
@@ -187,6 +192,13 @@ export class MaterialsService {
       );
     }
 
+    await this.ensureUniqueDocument(
+      document.supplier_rut,
+      document.document_type,
+      document.document_number,
+      id,
+    );
+
     try {
       await this.dataSource.transaction(async (manager) => {
         if (resolvedAllocations !== undefined) {
@@ -226,6 +238,28 @@ export class MaterialsService {
       };
     } catch (error) {
       this.handleDBExceptions(error);
+    }
+  }
+
+  private async ensureUniqueDocument(
+    supplierRut: string | undefined,
+    documentType: PurchaseDocumentType,
+    documentNumber: string,
+    currentId?: string,
+  ) {
+    if (!documentNumber)
+      throw new BadRequestException('Document number is required');
+    if (!supplierRut) return;
+    const existing = await this.purchaseDocumentRepository.findOne({
+      select: { id: true },
+      where: {
+        supplier_rut: supplierRut,
+        document_type: documentType,
+        document_number: documentNumber,
+      },
+    });
+    if (existing && existing.id !== currentId) {
+      throw new ConflictException('Duplicate purchase document record');
     }
   }
 

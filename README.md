@@ -72,7 +72,30 @@ Al iniciar la aplicación, se crea un administrador cuando la tabla de usuarios 
 
 ## Swagger
 
-Con la aplicación en ejecución, abre [http://localhost:3000/api/docs](http://localhost:3000/api/docs). La interfaz permite autenticarse con JWT, explorar los endpoints y probar solicitudes, incluida la carga de archivos.
+En desarrollo, abre [http://localhost:3000/api/docs](http://localhost:3000/api/docs). Swagger se desactiva por defecto en producción. Puedes definir `SWAGGER_ENABLED=true` o `SWAGGER_ENABLED=false` para cambiarlo en cualquier entorno.
+
+La aplicación exige al menos 32 caracteres para `JWT_SECRET` y 8 para `ADMIN_PASSWORD`. En producción rechaza los valores de ejemplo. El esquema se actualiza exclusivamente con migraciones en todos los entornos.
+
+## Integración con el frontend
+
+Las rutas usan el prefijo `/api/v1`. Envía el JWT como `Authorization: Bearer <token>` en las rutas protegidas. El límite por IP y ruta es de 100 solicitudes por minuto. Para `POST /auth/login` es de 5 por minuto.
+
+- `PATCH /auth/change-password` recibe `currentPassword` y `newPassword`, ambos de 8 a 50 caracteres.
+- `POST /files/invoices/{id}` recibe un archivo en el campo `file` de un formulario `multipart/form-data`. Usa la URL devuelta para descargar el adjunto con autenticación. La API solo permite cambiar `pdf_path` y `receipt_path` mediante la carga de archivos.
+- En un `PATCH`, omite los campos que deban conservar su valor. Los campos obligatorios rechazan `null`. En deudas, `null` y las cadenas vacías permiten borrar `provider` y `account_number`.
+
+### Dashboard mensual
+
+`GET /api/v1/reports/dashboard?period=2026-12` requiere un período con formato `YYYY-MM`. Los montos se expresan en pesos enteros y las fechas de calendario en `YYYY-MM-DD`.
+
+| Campo | Criterio |
+| --- | --- |
+| `projects` | Conteo actual de proyectos por estado, incluidos los estados sin registros. |
+| `billing` | `issued_net` y `issued_total` usan la fecha de emisión y excluyen facturas anuladas. `paid_net` y `paid_total` usan la fecha de pago de facturas pagadas, aunque se hayan emitido antes. |
+| `purchases` | Documentos del mes por fecha de compra, con neto, bruto e IVA acreditable. |
+| `debts` | Cantidad y monto de gastos pagados y pendientes según el período de la deuda. |
+| `collections` | Saldos pendientes y vencidos a la fecha actual en Santiago, con desglose neto e IVA. Una factura que vence hoy sigue al día. |
+| `tax_balance` | Mismo cálculo de IVA estimado que `/reports/tax`. Las notas de crédito se descuentan en el mes de la nota. |
 
 ## Pruebas y compilación
 
@@ -81,6 +104,8 @@ Ejecuta la suite de pruebas unitarias con:
 ```bash
 npm test
 ```
+
+Ejecuta `npm run test:e2e` con PostgreSQL disponible. La suite usa las credenciales de conexión de `.env` y requiere permiso para crear una base temporal en el servidor. Aplica las migraciones en esa base y la elimina al terminar.
 
 Para compilar la aplicación:
 

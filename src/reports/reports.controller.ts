@@ -34,6 +34,20 @@ export class ReportsController {
     return this.reportsService.getCollectionsSummary();
   }
 
+  @Get('dashboard')
+  @ApiOperation({
+    summary: 'Get the monthly dashboard and current outstanding collections',
+  })
+  @ApiQuery({
+    name: 'period',
+    required: true,
+    type: String,
+    example: '2026-12',
+  })
+  getMonthlyDashboard(@Query() query: TaxQueryDto) {
+    return this.reportsService.getMonthlyDashboard(query.period);
+  }
+
   @Get('tax')
   @ApiOperation({ summary: 'Get the monthly tax summary' })
   @ApiQuery({ name: 'period', required: true, type: String })

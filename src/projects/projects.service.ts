@@ -8,12 +8,15 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
-import { DataSource, ILike, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, ILike, Not, QueryFailedError, Repository } from 'typeorm';
 import { ClientsService } from '../clients/clients.service';
-import { PaginationDto } from '../common/dto/pagination.dto';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
+import { parsePositiveInt } from '../common/utils/parse-positive-int.util';
+import { Invoice } from '../invoices/entities/invoice.entity';
+import { InvoiceStatus } from '../invoices/enums/invoices-status.enum';
 import { CreateProjectDetailDto } from './dto/create-project-details.dto';
 import { CreateProjectDto } from './dto/create-project.dto';
+import { FindProjectsDto } from './dto/find-projects.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { ProjectDetail } from './entities/project-details.entity';
 import { Project } from './entities/project.entity';
@@ -60,25 +63,22 @@ export class ProjectsService {
     }
   }
 
-  async findAll(
-    paginationDto: PaginationDto,
-    search?: string,
-  ): Promise<PaginatedResponse<Project>> {
-    const { limit = 20, offset = 0 } = paginationDto;
+  async findAll(query: FindProjectsDto): Promise<PaginatedResponse<Project>> {
+    const { limit = 20, offset = 0, search, status } = query;
     const trimmedSearch = search?.trim();
-    const numericSheet =
-      trimmedSearch && !Number.isNaN(Number(trimmedSearch))
-        ? Number(trimmedSearch)
-        : undefined;
+    const numericSheet = parsePositiveInt(trimmedSearch ?? '');
+    const baseFilter = status ? { status } : {};
 
     const [data, total] = await this.projectRepository.findAndCount({
       where: trimmedSearch
         ? [
-            { title: ILike(`%${trimmedSearch}%`) },
-            { client: { name: ILike(`%${trimmedSearch}%`) } },
-            ...(numericSheet !== undefined ? [{ sheet: numericSheet }] : []),
+            { ...baseFilter, title: ILike(`%${trimmedSearch}%`) },
+            { ...baseFilter, client: { name: ILike(`%${trimmedSearch}%`) } },
+            ...(numericSheet !== null
+              ? [{ ...baseFilter, sheet: numericSheet }]
+              : []),
           ]
-        : {},
+        : baseFilter,
       relations: { client: true },
       take: limit,
       skip: offset,
@@ -109,38 +109,25 @@ export class ProjectsService {
   }
 
   async findOne(term: string) {
-    let project: Project | null = null;
-
-    if (isUUID(term)) {
-      project = await this.projectRepository.findOne({
-        where: { id: term },
-        relations: {
-          client: true,
-          details: true,
-          materials: true,
-          invoices: true,
-        },
-        order: {
-          details: { item_number: 'ASC' },
-        },
-      });
-    } else if (!Number.isNaN(Number(term))) {
-      project = await this.projectRepository.findOne({
-        where: { sheet: Number(term) },
-        relations: {
-          client: true,
-          details: true,
-          materials: true,
-          invoices: true,
-        },
-        order: {
-          details: { item_number: 'ASC' },
-        },
-      });
-    }
+    const sheet = parsePositiveInt(term);
+    const project =
+      isUUID(term) || sheet !== null
+        ? await this.projectRepository.findOne({
+            where: sheet !== null ? { sheet } : { id: term },
+            relations: {
+              client: true,
+              details: true,
+              materials: true,
+              invoices: true,
+            },
+            order: { details: { item_number: 'ASC' } },
+          })
+        : null;
 
     if (!project) {
-      throw new NotFoundException(`Project with identifier "${term}" not found`);
+      throw new NotFoundException(
+        `Project with identifier "${term}" not found`,
+      );
     }
 
     return project;
@@ -154,6 +141,23 @@ export class ProjectsService {
     }
 
     const currentProject = await this.findOneSimple(id);
+
+    const changesBilling =
+      (client_id !== undefined && client_id !== currentProject.client.id) ||
+      (toUpdate.payment_modality !== undefined &&
+        toUpdate.payment_modality !== currentProject.payment_modality);
+
+    if (
+      changesBilling &&
+      (await this.dataSource.getRepository(Invoice).existsBy({
+        project: { id },
+        status: Not(InvoiceStatus.CANCELLED),
+      }))
+    ) {
+      throw new BadRequestException(
+        'Cannot change the client or payment modality of a project with active invoices',
+      );
+    }
 
     const nextCost = toUpdate.total_cost ?? currentProject.total_cost;
     const nextExpenses =
@@ -214,10 +218,17 @@ export class ProjectsService {
   }
 
   private validateDetailsAmounts(details: CreateProjectDetailDto[]) {
+    const itemNumbers = new Set<number>();
     for (const item of details) {
-      if (item.quantity * item.unit_price !== item.total) {
+      if (itemNumbers.has(item.item_number)) {
         throw new BadRequestException(
-          `Detail item #${item.item_number} total (${item.total}) must equal quantity (${item.quantity}) * unit_price (${item.unit_price})`,
+          `Duplicate detail item #${item.item_number}`,
+        );
+      }
+      itemNumbers.add(item.item_number);
+      if (Math.round(item.quantity * item.unit_price) !== item.total) {
+        throw new BadRequestException(
+          `Detail item #${item.item_number} total (${item.total}) must equal the rounded product of quantity (${item.quantity}) * unit_price (${item.unit_price})`,
         );
       }
     }

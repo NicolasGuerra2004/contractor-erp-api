@@ -10,6 +10,7 @@ import {
   IsString,
   IsUUID,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { PaymentModality } from '../enums/projects-payments.enum';
@@ -42,25 +43,25 @@ export class CreateProjectDto {
   @IsDate()
   date: Date;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(ProjectStatus)
   status?: ProjectStatus;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(PaymentModality)
   payment_modality?: PaymentModality;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(0)
   total_cost?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(0)
   general_expenses?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(0)
   utilities?: number;
@@ -69,12 +70,7 @@ export class CreateProjectDto {
   @Min(0)
   total_net: number;
 
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  pdf_path?: string;
-
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CreateProjectDetailDto)

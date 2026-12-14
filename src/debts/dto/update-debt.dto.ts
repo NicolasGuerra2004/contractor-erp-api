@@ -1,4 +1,6 @@
-import { PartialType } from '@nestjs/mapped-types';
+import { PartialType } from '@nestjs/swagger';
 import { CreateDebtDto } from './create-debt.dto';
 
-export class UpdateDebtDto extends PartialType(CreateDebtDto) {}
+export class UpdateDebtDto extends PartialType(CreateDebtDto, {
+  skipNullProperties: false,
+}) {}

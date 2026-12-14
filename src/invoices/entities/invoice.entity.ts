@@ -29,14 +29,17 @@ export class Invoice {
   @Column('int', { default: 1 })
   installment_number: number;
 
-  @Column('date')
-  issue_date: Date;
+  @Column({ type: 'date', utc: true })
+  issue_date: Date | string;
 
-  @Column('date')
-  due_date: Date;
+  @Column({ type: 'date', utc: true })
+  due_date: Date | string;
 
-  @Column('date', { nullable: true })
-  paid_at?: Date;
+  @Column({ type: 'date', utc: true, nullable: true })
+  paid_at?: Date | string | null;
+
+  @Column('text', { nullable: true })
+  pdf_path?: string;
 
   @Column({
     type: 'enum',
@@ -57,8 +60,8 @@ export class Invoice {
   @Column('int', { nullable: true })
   credit_note_number?: number;
 
-  @Column('date', { nullable: true })
-  credit_note_date?: Date;
+  @Column({ type: 'date', utc: true, nullable: true })
+  credit_note_date?: Date | string;
 
   @Column('text', { nullable: true })
   credit_note_reason?: string;

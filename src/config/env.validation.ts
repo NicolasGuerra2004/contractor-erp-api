@@ -1,5 +1,25 @@
 import * as Joi from 'joi';
 
+const productionSecret = Joi.string()
+  .invalid(
+    'changeme',
+    'admin123',
+    'super_secret_jwt_key_change_this_in_production_2026',
+    'local-development-secret-change-before-deploy',
+    'ChangeMe123!',
+  )
+  .insensitive();
+
+function requiredSecret(minLength: number) {
+  return Joi.string()
+    .min(minLength)
+    .required()
+    .when('NODE_ENV', {
+      is: Joi.valid('development', 'test'),
+      otherwise: productionSecret,
+    });
+}
+
 export const envValidationSchema = Joi.object({
   PORT: Joi.number().default(3000),
   NODE_ENV: Joi.string()
@@ -10,10 +30,13 @@ export const envValidationSchema = Joi.object({
   DB_NAME: Joi.string().required(),
   DB_USERNAME: Joi.string().required(),
   DB_PASSWORD: Joi.string().required(),
-  JWT_SECRET: Joi.string().min(16).required(),
+  JWT_SECRET: requiredSecret(32),
   ADMIN_NAME: Joi.string().default('System Admin'),
   ADMIN_EMAIL: Joi.string().email().required(),
-  ADMIN_PASSWORD: Joi.string().min(6).required(),
+  ADMIN_PASSWORD: requiredSecret(8),
+  SWAGGER_ENABLED: Joi.boolean().default(
+    (env: { NODE_ENV: string }) => env.NODE_ENV !== 'production',
+  ),
   CORS_ORIGINS: Joi.string().default(
     'http://localhost:5173,http://localhost:1420,tauri://localhost,http://tauri.localhost',
   ),

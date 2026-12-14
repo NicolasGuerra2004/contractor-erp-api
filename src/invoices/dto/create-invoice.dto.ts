@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { InvoiceStatus } from '../enums/invoices-status.enum';
 
@@ -29,7 +30,7 @@ export class CreateInvoiceDto {
   @MaxLength(50)
   purchase_order_number?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(1)
   @Max(3)
@@ -39,7 +40,7 @@ export class CreateInvoiceDto {
   @IsDate()
   issue_date: Date;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Type(() => Date)
   @IsDate()
   due_date?: Date;
@@ -49,7 +50,7 @@ export class CreateInvoiceDto {
   @IsDate()
   paid_at?: Date;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(InvoiceStatus)
   status?: InvoiceStatus;
 
