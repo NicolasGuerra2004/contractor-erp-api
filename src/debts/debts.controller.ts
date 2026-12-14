@@ -11,12 +11,14 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import { Auth } from '../auth/decorators/auth.decorator';
+import { DebtsService } from './debts.service';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
-import { DebtsService } from './debts.service';
 import { ServiceType } from './enums/service-type.enum';
 
 @Controller('debts')
+@Auth()
 export class DebtsController {
   constructor(private readonly debtsService: DebtsService) {}
 

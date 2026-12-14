@@ -8,11 +8,13 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
+import { Auth } from '../auth/decorators/auth.decorator';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { ProjectsService } from './projects.service';
 
 @Controller('projects')
+@Auth()
 export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 

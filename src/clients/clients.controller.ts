@@ -8,11 +8,13 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
+import { Auth } from '../auth/decorators/auth.decorator';
 import { ClientsService } from './clients.service';
 import { CreateClientDto } from './dto/create-client.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
 
 @Controller('clients')
+@Auth()
 export class ClientsController {
   constructor(private readonly clientsService: ClientsService) {}
 

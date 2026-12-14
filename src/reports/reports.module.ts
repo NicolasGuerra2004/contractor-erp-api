@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
 import { ClientsModule } from '../clients/clients.module';
 import { InvoicesModule } from '../invoices/invoices.module';
 import { MaterialsModule } from '../materials/materials.module';
@@ -12,6 +13,7 @@ import { ReportsService } from './reports.service';
     ProjectsModule,
     MaterialsModule,
     InvoicesModule,
+    AuthModule,
   ],
   controllers: [ReportsController],
   providers: [ReportsService],

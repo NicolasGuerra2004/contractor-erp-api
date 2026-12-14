@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AuthModule } from '../auth/auth.module';
 import { ClientsModule } from '../clients/clients.module';
 import { ProjectDetail } from './entities/project-details.entity';
 import { Project } from './entities/project.entity';
@@ -10,6 +11,7 @@ import { ProjectsService } from './projects.service';
   imports: [
     TypeOrmModule.forFeature([Project, ProjectDetail]),
     ClientsModule,
+    AuthModule,
   ],
   controllers: [ProjectsController],
   providers: [ProjectsService],

@@ -1,8 +1,10 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Auth } from '../auth/decorators/auth.decorator';
 import { TaxQueryDto } from './dto/tax-query.dto';
 import { ReportsService } from './reports.service';
 
 @Controller('reports')
+@Auth()
 export class ReportsController {
   constructor(private readonly reportsService: ReportsService) {}
 
