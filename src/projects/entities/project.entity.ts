@@ -76,11 +76,8 @@ export class Project {
   @JoinColumn({ name: 'client_id' })
   client: Client;
 
-  @OneToMany(
-    () => ProjectDetail, 
-    (detail) => detail.project, {
+  @OneToMany(() => ProjectDetail, (detail) => detail.project, {
     cascade: true,
-    eager: true,
   })
   details?: ProjectDetail[];
 

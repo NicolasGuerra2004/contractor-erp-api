@@ -6,18 +6,17 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { IsChileanRut } from '../../common/decorators/is-chilean-rut.decorator';
 
 export class CreateClientDto {
   @IsString()
-  @IsNotEmpty()
-  @MinLength(9)
-  @MaxLength(12)
+  @IsChileanRut()
   rut: string;
 
   @IsString()
   @IsNotEmpty()
-  @MinLength(3)
-  @MaxLength(120)
+  @MinLength(2)
+  @MaxLength(150)
   name: string;
 
   @IsOptional()
@@ -26,7 +25,6 @@ export class CreateClientDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(8)
-  @MaxLength(15)
+  @MaxLength(20)
   phone?: string;
 }

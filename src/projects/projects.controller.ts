@@ -7,8 +7,10 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { PaginationDto } from '../common/dto/pagination.dto';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { ProjectsService } from './projects.service';
@@ -24,8 +26,11 @@ export class ProjectsController {
   }
 
   @Get()
-  findAll() {
-    return this.projectsService.findAll();
+  findAll(
+    @Query() paginationDto: PaginationDto,
+    @Query('search') search?: string,
+  ) {
+    return this.projectsService.findAll(paginationDto, search);
   }
 
   @Get(':term')

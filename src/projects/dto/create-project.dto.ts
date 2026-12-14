@@ -44,26 +44,26 @@ export class CreateProjectDto {
 
   @IsOptional()
   @IsEnum(ProjectStatus)
-  status?: ProjectStatus = ProjectStatus.PENDING;
+  status?: ProjectStatus;
 
   @IsOptional()
   @IsEnum(PaymentModality)
-  payment_modality?: PaymentModality = PaymentModality.SINGLE_PAYMENT;
+  payment_modality?: PaymentModality;
 
   @IsOptional()
   @IsInt()
   @Min(0)
-  total_cost?: number = 0;
+  total_cost?: number;
 
   @IsOptional()
   @IsInt()
   @Min(0)
-  general_expenses?: number = 0;
+  general_expenses?: number;
 
   @IsOptional()
   @IsInt()
   @Min(0)
-  utilities?: number = 0;
+  utilities?: number;
 
   @IsInt()
   @Min(0)

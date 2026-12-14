@@ -31,5 +31,5 @@ export class CreateProjectDetailDto {
 
   @IsOptional()
   @IsEnum(UnitType)
-  unit?: UnitType = UnitType.GL;
+  unit?: UnitType;
 }
