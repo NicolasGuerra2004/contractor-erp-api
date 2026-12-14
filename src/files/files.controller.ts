@@ -10,6 +10,13 @@ import {
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { mkdirSync } from 'fs';
@@ -23,10 +30,26 @@ import { fileNamer } from './helpers/file-namer.helper';
 
 @Controller('files')
 @Auth()
+@ApiTags('Files')
+@ApiBearerAuth()
 export class FilesController {
   constructor(private readonly filesService: FilesService) {}
 
   @Post(':folder/:id')
+  @ApiOperation({ summary: 'Upload a document' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+        },
+      },
+      required: ['file'],
+    },
+  })
   @UseInterceptors(
     FileInterceptor('file', {
       fileFilter,
@@ -54,6 +77,7 @@ export class FilesController {
   }
 
   @Get(':folder/:fileName')
+  @ApiOperation({ summary: 'Download a document' })
   downloadDocument(
     @Param('folder', new ParseEnumPipe(FileFolder)) folder: FileFolder,
     @Param('fileName') fileName: string,

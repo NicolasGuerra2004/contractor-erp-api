@@ -9,6 +9,12 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { PaginationDto } from '../common/dto/pagination.dto';
 import { CreateProjectDto } from './dto/create-project.dto';
@@ -17,15 +23,22 @@ import { ProjectsService } from './projects.service';
 
 @Controller('projects')
 @Auth()
+@ApiTags('Projects')
+@ApiBearerAuth()
 export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 
   @Post()
+  @ApiOperation({ summary: 'Create a project' })
   create(@Body() createProjectDto: CreateProjectDto) {
     return this.projectsService.create(createProjectDto);
   }
 
   @Get()
+  @ApiOperation({ summary: 'List projects' })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'offset', required: false, type: Number })
+  @ApiQuery({ name: 'search', required: false, type: String })
   findAll(
     @Query() paginationDto: PaginationDto,
     @Query('search') search?: string,
@@ -34,11 +47,13 @@ export class ProjectsController {
   }
 
   @Get(':term')
+  @ApiOperation({ summary: 'Get a project by identifier or sheet number' })
   findOne(@Param('term') term: string) {
     return this.projectsService.findOne(term);
   }
 
   @Patch(':id')
+  @ApiOperation({ summary: 'Update a project' })
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateProjectDto: UpdateProjectDto,
@@ -47,6 +62,7 @@ export class ProjectsController {
   }
 
   @Delete(':id')
+  @ApiOperation({ summary: 'Delete a project' })
   remove(@Param('id', ParseUUIDPipe) id: string) {
     return this.projectsService.remove(id);
   }
