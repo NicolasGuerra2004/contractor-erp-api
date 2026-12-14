@@ -1,26 +1,32 @@
-import { IsEmail, IsNumber, IsString, MaxLength, MinLength } from "class-validator";
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class CreateClientDto {
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(9)
+  @MaxLength(12)
+  rut: string;
 
-    @IsString()
-    @MaxLength(12)
-    @MinLength(12)
-    rut: string;
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(3)
+  @MaxLength(120)
+  name: string;
 
-    @IsString()
-    @MaxLength(15)
-    @MinLength(3)
-    name: string;
+  @IsOptional()
+  @IsEmail()
+  email?: string;
 
-    @IsEmail()     
-    email: string;
-
-    @IsNumber()
-    @MaxLength(10)
-    @MinLength(8)           // hacer autorelleno de numero
-    phone: number;
-
-
-
-
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(15)
+  phone?: string;
 }
