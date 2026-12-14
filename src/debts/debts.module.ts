@@ -8,6 +8,6 @@ import { Debt } from './entities/debt.entity';
   imports: [TypeOrmModule.forFeature([Debt])],
   controllers: [DebtsController],
   providers: [DebtsService],
-  exports: [TypeOrmModule],
+  exports: [DebtsService, TypeOrmModule],
 })
 export class DebtsModule {}
