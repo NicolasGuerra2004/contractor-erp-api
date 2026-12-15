@@ -65,8 +65,11 @@ export class ClientsService {
     };
   }
 
-  async findOneById(id: string): Promise<Client> {
-    const client = await this.clientRepository.findOneBy({ id });
+  async findOneById(
+    id: string,
+    repository = this.clientRepository,
+  ): Promise<Client> {
+    const client = await repository.findOneBy({ id });
 
     if (!client) {
       throw new NotFoundException(`Client with id "${id}" not found`);

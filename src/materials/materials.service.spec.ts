@@ -11,7 +11,7 @@ import { CreateMaterialDto } from './dto/create-material.dto';
 
 describe('MaterialsService', () => {
   let service: MaterialsService;
-  const documents = { findOne: jest.fn(), preload: jest.fn() };
+  const documents = { findOne: jest.fn() };
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -20,7 +20,14 @@ describe('MaterialsService', () => {
         { provide: getRepositoryToken(PurchaseDocument), useValue: documents },
         { provide: getRepositoryToken(Material), useValue: {} },
         { provide: ProjectsService, useValue: {} },
-        { provide: DataSource, useValue: {} },
+        {
+          provide: DataSource,
+          useValue: {
+            transaction: jest.fn((run) =>
+              run({ getRepository: () => documents }),
+            ),
+          },
+        },
       ],
     }).compile();
 
@@ -64,22 +71,22 @@ describe('MaterialsService', () => {
   });
 
   it('prevents an update from duplicating another supplier document', async () => {
-    const current = createDto({
-      supplier_rut: '12345678-5',
-      document_type: PurchaseDocumentType.INVOICE,
-    });
     documents.findOne
-      .mockResolvedValueOnce(current)
+      .mockResolvedValueOnce({
+        version: 1,
+        supplier_rut: '12345678-5',
+        document_type: PurchaseDocumentType.INVOICE,
+        net_amount: 100,
+        iva_amount: 19,
+        total_amount: 119,
+        allocations: [{ net_amount: 100 }],
+      })
       .mockResolvedValueOnce({ id: 'other' });
-    documents.preload.mockResolvedValue(
-      createDto({
-        supplier_rut: current.supplier_rut,
-        document_type: current.document_type,
+    await expect(
+      service.update('current', {
+        expected_version: 1,
         document_number: 'DOC-2',
       }),
-    );
-    await expect(
-      service.update('current', { document_number: 'DOC-2' }),
     ).rejects.toThrow(ConflictException);
   });
 

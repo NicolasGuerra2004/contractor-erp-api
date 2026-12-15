@@ -80,6 +80,7 @@ export class ReportsService {
     return {
       project: {
         id: project.id,
+        version: project.version,
         sheet: project.sheet,
         title: project.title,
         status: project.status,
@@ -143,6 +144,7 @@ export class ReportsService {
 
       return {
         id: project.id,
+        version: project.version,
         sheet: project.sheet,
         title: project.title,
         status: project.status,
@@ -188,6 +190,7 @@ export class ReportsService {
       const daysOverdue = calculateDaysOverdue(invoice.due_date, today);
       return {
         invoice_id: invoice.id,
+        version: invoice.version,
         sii_number: invoice.sii_number,
         purchase_order_number: invoice.purchase_order_number,
         installment_number: invoice.installment_number,
@@ -200,6 +203,7 @@ export class ReportsService {
         total_amount: invoice.total_amount,
         project: {
           id: invoice.project.id,
+          version: invoice.project.version,
           sheet: invoice.project.sheet,
           title: invoice.project.title,
         },

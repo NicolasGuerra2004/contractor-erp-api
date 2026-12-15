@@ -6,6 +6,7 @@ import {
   ParseEnumPipe,
   ParseUUIDPipe,
   Post,
+  Query,
   Res,
   StreamableFile,
   UploadedFile,
@@ -16,6 +17,7 @@ import {
   ApiBody,
   ApiConsumes,
   ApiOperation,
+  ApiQuery,
   ApiTags,
 } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -39,6 +41,12 @@ export class FilesController {
 
   @Post(':folder/:id')
   @ApiOperation({ summary: 'Upload a document' })
+  @ApiQuery({
+    name: 'expected_version',
+    required: false,
+    type: Number,
+    description: 'Required for projects, invoices and purchases',
+  })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -85,8 +93,9 @@ export class FilesController {
     @Param('folder', new ParseEnumPipe(FileFolder)) folder: FileFolder,
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,
+    @Query('expected_version') version: unknown,
   ) {
-    return this.filesService.attachDocument(folder, id, file);
+    return this.filesService.attachDocument(folder, id, file, version);
   }
 
   @Get(':folder/:fileName')

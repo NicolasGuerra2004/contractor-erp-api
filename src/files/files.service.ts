@@ -15,6 +15,11 @@ import {
 } from 'fs';
 import { basename, extname, join } from 'path';
 import { Repository } from 'typeorm';
+import {
+  checkVersion,
+  checkVersionedWrite,
+  parseExpectedVersion,
+} from '../common/utils/version.util';
 import { Debt } from '../debts/entities/debt.entity';
 import { Invoice } from '../invoices/entities/invoice.entity';
 import { PurchaseDocument } from '../materials/entities/purchase-document.entity';
@@ -41,6 +46,7 @@ export class FilesService {
     folder: FileFolder,
     entityId: string,
     file: Express.Multer.File,
+    versionInput: unknown,
   ) {
     if (!file) {
       throw new BadRequestException('Make sure that the file is uploaded');
@@ -55,10 +61,11 @@ export class FilesService {
         );
       }
 
-      const { entity, previousPath } = await this.updateDocumentPath(
+      const { entity, previousPath, version } = await this.updateDocumentPath(
         folder,
         entityId,
         publicRoute,
+        versionInput,
       );
       this.cleanupOldRoute(folder, previousPath);
       return {
@@ -66,6 +73,7 @@ export class FilesService {
         id: entityId,
         file_name: file.filename,
         url: publicRoute,
+        version,
       };
     } catch (error) {
       this.deletePhysicalFile(folder, file.filename);
@@ -77,7 +85,19 @@ export class FilesService {
     folder: FileFolder,
     id: string,
     url: string,
+    versionInput: unknown,
   ) {
+    if (folder === FileFolder.DEBTS) {
+      const record = await this.debtRepository.findOneBy({ id });
+      if (!record)
+        throw new NotFoundException(`debt with id "${id}" not found`);
+      await this.debtRepository.update(id, { receipt_path: url });
+      return { entity: 'debt', previousPath: record.receipt_path };
+    }
+
+    // Validate inside the upload's cleanup scope since Multer has already written the file.
+    const expected = parseExpectedVersion(versionInput);
+    const version = expected + 1;
     if (folder === FileFolder.PROJECTS || folder === FileFolder.INVOICES) {
       const isProject = folder === FileFolder.PROJECTS;
       const entity = isProject ? 'project' : 'invoice';
@@ -87,20 +107,27 @@ export class FilesService {
       const record = await repository.findOneBy({ id });
       if (!record)
         throw new NotFoundException(`${entity} with id "${id}" not found`);
-      await repository.update(id, { pdf_path: url });
-      return { entity, previousPath: record.pdf_path };
+      checkVersion(record.version, expected);
+      const result = await repository.update(
+        { id, version: expected },
+        { pdf_path: url, version },
+      );
+      checkVersionedWrite(result);
+      return { entity, previousPath: record.pdf_path, version };
     }
 
-    const isPurchase = folder === FileFolder.PURCHASES;
-    const entity = isPurchase ? 'purchase_document' : 'debt';
-    const repository = isPurchase
-      ? this.purchaseDocumentRepository
-      : this.debtRepository;
+    const entity = 'purchase_document';
+    const repository = this.purchaseDocumentRepository;
     const record = await repository.findOneBy({ id });
     if (!record)
       throw new NotFoundException(`${entity} with id "${id}" not found`);
-    await repository.update(id, { receipt_path: url });
-    return { entity, previousPath: record.receipt_path };
+    checkVersion(record.version, expected);
+    const result = await repository.update(
+      { id, version: expected },
+      { receipt_path: url, version },
+    );
+    checkVersionedWrite(result);
+    return { entity, previousPath: record.receipt_path, version };
   }
 
   getFileStream(folder: FileFolder, rawFileName: string) {

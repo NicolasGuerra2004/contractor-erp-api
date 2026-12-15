@@ -16,6 +16,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { parseExpectedVersion } from '../common/utils/version.util';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { FindInvoicesDto } from './dto/find-invoices.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
@@ -72,7 +73,11 @@ export class InvoicesController {
 
   @Delete(':id')
   @ApiOperation({ summary: 'Delete an invoice' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.invoicesService.remove(id);
+  @ApiQuery({ name: 'expected_version', type: Number })
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('expected_version') version: unknown,
+  ) {
+    return this.invoicesService.remove(id, parseExpectedVersion(version));
   }
 }

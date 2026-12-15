@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -12,6 +13,11 @@ import { Project } from '../../projects/entities/project.entity';
 import { InvoiceStatus } from '../enums/invoices-status.enum';
 
 @Entity('invoices')
+@Check(
+  'chk_invoice_credit_note',
+  `("status" = 'CANCELLED' AND "credit_note_number" IS NOT NULL AND "credit_note_date" IS NOT NULL)
+   OR ("status" <> 'CANCELLED' AND "credit_note_number" IS NULL AND "credit_note_date" IS NULL AND "credit_note_reason" IS NULL)`,
+)
 @Index('uq_active_invoice_installment', ['project', 'installment_number'], {
   unique: true,
   where: `"status" != 'CANCELLED'`,
@@ -19,6 +25,9 @@ import { InvoiceStatus } from '../enums/invoices-status.enum';
 export class Invoice {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Column('int', { default: 1 })
+  version: number;
 
   @Column('int', { unique: true, nullable: true })
   sii_number?: number;

@@ -1,15 +1,27 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, ILike, QueryFailedError, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  ILike,
+  In,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { cleanRut } from '../common/utils/rut.util';
+import {
+  checkVersion,
+  checkVersionedWrite,
+} from '../common/utils/version.util';
 import { Project } from '../projects/entities/project.entity';
 import { ProjectsService } from '../projects/projects.service';
 import { CreateMaterialAllocationDto } from './dto/create-material-allocation.dto';
@@ -50,23 +62,20 @@ export class MaterialsService {
     const documentType =
       documentData.document_type ?? PurchaseDocumentType.INVOICE;
     await this.ensureUniqueDocument(supplierRut, documentType, documentNumber);
-    const resolvedAllocations = await this.resolveAllocations(allocations);
 
     try {
       const savedDocument = await this.dataSource.transaction(
         async (manager) => {
+          const resolvedAllocations = await this.resolveAllocations(
+            allocations,
+            manager,
+          );
           const document = manager.create(PurchaseDocument, {
             ...documentData,
             document_number: documentNumber,
             document_type: documentType,
             supplier_rut: supplierRut,
-            allocations: resolvedAllocations.map(({ project, allocation }) =>
-              manager.create(Material, {
-                description: allocation.description.trim(),
-                net_amount: allocation.net_amount,
-                project,
-              }),
-            ),
+            allocations: resolvedAllocations,
           });
 
           return manager.save(document);
@@ -126,8 +135,8 @@ export class MaterialsService {
     });
   }
 
-  async findOne(id: string) {
-    const document = await this.purchaseDocumentRepository.findOne({
+  async findOne(id: string, repository = this.purchaseDocumentRepository) {
+    const document = await repository.findOne({
       where: { id },
       relations: {
         allocations: {
@@ -146,9 +155,23 @@ export class MaterialsService {
   }
 
   async update(id: string, updateMaterialDto: UpdateMaterialDto) {
-    const { allocations, ...toUpdate } = updateMaterialDto;
+    try {
+      return await this.dataSource.transaction((manager) =>
+        this.updateInTransaction(id, updateMaterialDto, manager),
+      );
+    } catch (error) {
+      this.handleDBExceptions(error);
+    }
+  }
 
-    const currentDocument = await this.findOne(id);
+  private async updateInTransaction(
+    id: string,
+    { expected_version, allocations, ...toUpdate }: UpdateMaterialDto,
+    manager: EntityManager,
+  ) {
+    const documents = manager.getRepository(PurchaseDocument);
+    const currentDocument = await this.findOne(id, documents);
+    checkVersion(currentDocument.version, expected_version);
 
     const nextNet = toUpdate.net_amount ?? currentDocument.net_amount;
     const nextIva = toUpdate.iva_amount ?? currentDocument.iva_amount;
@@ -170,69 +193,55 @@ export class MaterialsService {
       }
     }
 
-    const resolvedAllocations =
-      allocations !== undefined
-        ? await this.resolveAllocations(allocations)
-        : undefined;
+    if (toUpdate.document_number !== undefined)
+      toUpdate.document_number = toUpdate.document_number.trim();
+    if (toUpdate.supplier_rut)
+      toUpdate.supplier_rut = cleanRut(toUpdate.supplier_rut);
 
-    const document = await this.purchaseDocumentRepository.preload({
+    await this.ensureUniqueDocument(
+      toUpdate.supplier_rut === undefined
+        ? currentDocument.supplier_rut
+        : toUpdate.supplier_rut,
+      toUpdate.document_type ?? currentDocument.document_type,
+      toUpdate.document_number ?? currentDocument.document_number,
       id,
-      ...toUpdate,
-      ...(toUpdate.document_number && {
-        document_number: toUpdate.document_number.trim(),
-      }),
-      ...(toUpdate.supplier_rut && {
-        supplier_rut: cleanRut(toUpdate.supplier_rut),
-      }),
-    });
+      documents,
+    );
 
-    if (!document) {
-      throw new NotFoundException(
-        `Purchase document with id "${id}" not found`,
+    const resolved =
+      allocations !== undefined
+        ? await this.resolveAllocations(allocations, manager)
+        : undefined;
+    const result = await documents.update(
+      { id, version: expected_version },
+      { ...toUpdate, version: expected_version + 1 },
+    );
+    checkVersionedWrite(result);
+
+    if (resolved !== undefined) {
+      await manager.delete(Material, { purchase_document: { id } });
+      await manager.insert(
+        Material,
+        resolved.map((allocation) => ({
+          ...allocation,
+          purchase_document: { id },
+        })),
       );
     }
 
-    await this.ensureUniqueDocument(
-      document.supplier_rut,
-      document.document_type,
-      document.document_number,
-      id,
-    );
-
-    try {
-      await this.dataSource.transaction(async (manager) => {
-        if (resolvedAllocations !== undefined) {
-          await manager
-            .createQueryBuilder()
-            .delete()
-            .from(Material)
-            .where('purchase_document_id = :id', { id })
-            .execute();
-
-          document.allocations = resolvedAllocations.map(
-            ({ project, allocation }) =>
-              manager.create(Material, {
-                description: allocation.description.trim(),
-                net_amount: allocation.net_amount,
-                project,
-              }),
-          );
-        }
-
-        await manager.save(document);
-      });
-
-      return this.findOne(id);
-    } catch (error) {
-      this.handleDBExceptions(error);
-    }
+    return this.findOne(id, documents);
   }
 
-  async remove(id: string) {
+  async remove(id: string, expectedVersion: number) {
     const document = await this.findOne(id);
+    checkVersion(document.version, expectedVersion);
 
     try {
-      await this.purchaseDocumentRepository.remove(document);
+      const result = await this.purchaseDocumentRepository.delete({
+        id,
+        version: expectedVersion,
+      });
+      checkVersionedWrite(result);
       return {
         message: `Purchase document "${document.document_number}" deleted successfully`,
       };
@@ -246,11 +255,12 @@ export class MaterialsService {
     documentType: PurchaseDocumentType,
     documentNumber: string,
     currentId?: string,
+    repository = this.purchaseDocumentRepository,
   ) {
     if (!documentNumber)
       throw new BadRequestException('Document number is required');
     if (!supplierRut) return;
-    const existing = await this.purchaseDocumentRepository.findOne({
+    const existing = await repository.findOne({
       select: { id: true },
       where: {
         supplier_rut: supplierRut,
@@ -263,20 +273,27 @@ export class MaterialsService {
     }
   }
 
-  private async resolveAllocations(allocations: CreateMaterialAllocationDto[]) {
-    const resolved: Array<{
-      project: Project;
-      allocation: CreateMaterialAllocationDto;
-    }> = [];
-
-    for (const allocation of allocations) {
-      const project = await this.projectsService.findOneSimple(
-        allocation.project_id,
-      );
-      resolved.push({ project, allocation });
-    }
-
-    return resolved;
+  private async resolveAllocations(
+    allocations: CreateMaterialAllocationDto[],
+    manager: EntityManager,
+  ) {
+    const projects = await manager.find(Project, {
+      select: { id: true },
+      where: { id: In(allocations.map((item) => item.project_id)) },
+    });
+    const ids = new Set(projects.map((project) => project.id));
+    return allocations.map(({ project_id, description, net_amount }) => {
+      if (!ids.has(project_id.toLowerCase())) {
+        throw new NotFoundException(
+          `Project with id "${project_id}" not found`,
+        );
+      }
+      return {
+        project: { id: project_id },
+        description: description.trim(),
+        net_amount,
+      };
+    });
   }
 
   private validateDocumentAmounts(
@@ -308,6 +325,7 @@ export class MaterialsService {
   }
 
   private handleDBExceptions(error: unknown): never {
+    if (error instanceof HttpException) throw error;
     if (error instanceof QueryFailedError) {
       const driverError = error.driverError as { code?: string };
 

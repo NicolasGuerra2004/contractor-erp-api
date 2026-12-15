@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -8,10 +9,22 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
-import { DataSource, ILike, Not, QueryFailedError, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  ILike,
+  Not,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { ClientsService } from '../clients/clients.service';
+import { Client } from '../clients/entities/client.entity';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { parsePositiveInt } from '../common/utils/parse-positive-int.util';
+import {
+  checkVersion,
+  checkVersionedWrite,
+} from '../common/utils/version.util';
 import { Invoice } from '../invoices/entities/invoice.entity';
 import { InvoiceStatus } from '../invoices/enums/invoices-status.enum';
 import { CreateProjectDetailDto } from './dto/create-project-details.dto';
@@ -95,8 +108,11 @@ export class ProjectsService {
     };
   }
 
-  async findOneSimple(id: string): Promise<Project> {
-    const project = await this.projectRepository.findOne({
+  async findOneSimple(
+    id: string,
+    repository = this.projectRepository,
+  ): Promise<Project> {
+    const project = await repository.findOne({
       where: { id },
       relations: { client: true },
     });
@@ -108,11 +124,11 @@ export class ProjectsService {
     return project;
   }
 
-  async findOne(term: string) {
+  async findOne(term: string, repository = this.projectRepository) {
     const sheet = parsePositiveInt(term);
     const project =
       isUUID(term) || sheet !== null
-        ? await this.projectRepository.findOne({
+        ? await repository.findOne({
             where: sheet !== null ? { sheet } : { id: term },
             relations: {
               client: true,
@@ -134,13 +150,27 @@ export class ProjectsService {
   }
 
   async update(id: string, updateProjectDto: UpdateProjectDto) {
-    const { client_id, details, ...toUpdate } = updateProjectDto;
+    try {
+      return await this.dataSource.transaction((manager) =>
+        this.updateInTransaction(id, updateProjectDto, manager),
+      );
+    } catch (error) {
+      this.handleDBExceptions(error);
+    }
+  }
+
+  private async updateInTransaction(
+    id: string,
+    { expected_version, client_id, details, ...toUpdate }: UpdateProjectDto,
+    manager: EntityManager,
+  ) {
+    const projects = manager.getRepository(Project);
+    const currentProject = await this.findOneSimple(id, projects);
+    checkVersion(currentProject.version, expected_version);
 
     if (details !== undefined) {
       this.validateDetailsAmounts(details);
     }
-
-    const currentProject = await this.findOneSimple(id);
 
     const changesBilling =
       (client_id !== undefined && client_id !== currentProject.client.id) ||
@@ -149,7 +179,7 @@ export class ProjectsService {
 
     if (
       changesBilling &&
-      (await this.dataSource.getRepository(Invoice).existsBy({
+      (await manager.getRepository(Invoice).existsBy({
         project: { id },
         status: Not(InvoiceStatus.CANCELLED),
       }))
@@ -167,48 +197,45 @@ export class ProjectsService {
 
     this.validateProjectTotals(nextCost, nextExpenses, nextUtilities, nextNet);
 
-    const project = await this.projectRepository.preload({
-      id,
-      ...toUpdate,
-    });
-
-    if (!project) {
-      throw new NotFoundException(`Project with id "${id}" not found`);
-    }
-
     if (client_id) {
-      project.client = await this.clientsService.findOneById(client_id);
+      await this.clientsService.findOneById(
+        client_id,
+        manager.getRepository(Client),
+      );
     }
 
-    try {
-      await this.dataSource.transaction(async (manager) => {
-        if (details !== undefined) {
-          await manager
-            .createQueryBuilder()
-            .delete()
-            .from(ProjectDetail)
-            .where('project_id = :id', { id })
-            .execute();
+    const result = await projects.update(
+      { id, version: expected_version },
+      {
+        ...toUpdate,
+        ...(client_id && { client: { id: client_id } }),
+        version: expected_version + 1,
+      },
+    );
+    checkVersionedWrite(result);
 
-          project.details = details.map((detail) =>
-            manager.create(ProjectDetail, detail),
-          );
-        }
-
-        await manager.save(project);
-      });
-    } catch (error) {
-      this.handleDBExceptions(error);
+    if (details !== undefined) {
+      await manager.delete(ProjectDetail, { project: { id } });
+      if (details.length) {
+        const rows = manager.create(ProjectDetail, details);
+        for (const row of rows) row.project = currentProject;
+        await manager.insert(ProjectDetail, rows);
+      }
     }
 
-    return this.findOne(id);
+    return this.findOne(id, projects);
   }
 
-  async remove(id: string) {
+  async remove(id: string, expectedVersion: number) {
     const project = await this.findOneSimple(id);
+    checkVersion(project.version, expectedVersion);
 
     try {
-      await this.projectRepository.remove(project);
+      const result = await this.projectRepository.delete({
+        id,
+        version: expectedVersion,
+      });
+      checkVersionedWrite(result);
       return {
         message: `Project sheet #${project.sheet} deleted successfully`,
       };
@@ -249,6 +276,7 @@ export class ProjectsService {
   }
 
   private handleDBExceptions(error: unknown): never {
+    if (error instanceof HttpException) throw error;
     if (error instanceof QueryFailedError) {
       const driverError = error.driverError as { code?: string };
 

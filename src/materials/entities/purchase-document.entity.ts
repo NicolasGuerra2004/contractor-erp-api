@@ -23,6 +23,9 @@ export class PurchaseDocument {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  @Column('int', { default: 1 })
+  version: number;
+
   @Column({
     type: 'enum',
     enum: PurchaseDocumentType,

@@ -197,7 +197,11 @@ describe('Contractor ERP API (e2e)', () => {
       await api
         .patch(`${prefix}/${path}/${uuid}`)
         .set('Authorization', auth)
-        .send(fields)
+        .send(
+          ['projects', 'invoices', 'materials'].includes(path)
+            ? { ...fields, expected_version: 1 }
+            : fields,
+        )
         .expect(400);
     },
   );
@@ -294,7 +298,10 @@ describe('Contractor ERP API (e2e)', () => {
     await api
       .patch(prefix + '/projects/' + project.id)
       .set('Authorization', auth)
-      .send({ payment_modality: 'INSTALLMENTS' })
+      .send({
+        expected_version: project.version,
+        payment_modality: 'INSTALLMENTS',
+      })
       .expect(400);
     const purchase = {
       supplier_rut: '12.345.678-5',
@@ -338,7 +345,7 @@ describe('Contractor ERP API (e2e)', () => {
     const { body: updated } = await api
       .patch(prefix + '/invoices/' + invoice.id)
       .set('Authorization', auth)
-      .send({ status: 'PENDING' })
+      .send({ expected_version: invoice.version, status: 'PENDING' })
       .expect(200);
     expect(updated.paid_at).toBeNull();
     expect(updated.issue_date).toBe('2025-02-28');
@@ -361,6 +368,7 @@ describe('Contractor ERP API (e2e)', () => {
     });
     expect((await dashboard('2025-03')).body.billing.paid_net).toBe(0);
     const { body: attachment } = await post('files/invoices/' + invoice.id)
+      .query({ expected_version: updated.version })
       .attach('file', Buffer.from('%PDF-1.7'), {
         filename: 'invoice.txt',
         contentType: 'application/pdf',

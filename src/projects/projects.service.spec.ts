@@ -28,7 +28,17 @@ describe('ProjectsService', () => {
           useValue: { create: jest.fn((data) => data) },
         },
         { provide: ClientsService, useValue: { findOneById: jest.fn() } },
-        { provide: DataSource, useValue: { getRepository: () => invoices } },
+        {
+          provide: DataSource,
+          useValue: {
+            transaction: jest.fn((run) =>
+              run({
+                getRepository: (entity: unknown) =>
+                  entity === Project ? projects : invoices,
+              }),
+            ),
+          },
+        },
       ],
     }).compile();
 
@@ -60,9 +70,10 @@ describe('ProjectsService', () => {
     await expect(service.create({ ...project, details })).rejects.toThrow(
       BadRequestException,
     );
-    await expect(service.update('id', { details })).rejects.toThrow(
-      BadRequestException,
-    );
+    projects.findOne.mockResolvedValue({ version: 1 });
+    await expect(
+      service.update('id', { details, expected_version: 1 }),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it.each([
@@ -71,13 +82,14 @@ describe('ProjectsService', () => {
   ])('locks billing fields when invoices are active', async (change) => {
     projects.findOne.mockResolvedValue({
       ...project,
+      version: 1,
       client: { id: 'client' },
       payment_modality: PaymentModality.SINGLE_PAYMENT,
     });
     invoices.existsBy.mockResolvedValue(true);
-    await expect(service.update('id', change)).rejects.toThrow(
-      BadRequestException,
-    );
+    await expect(
+      service.update('id', { ...change, expected_version: 1 }),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('rejects project details whose total differs from quantity times unit price', async () => {

@@ -16,6 +16,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { parseExpectedVersion } from '../common/utils/version.util';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { FindProjectsDto } from './dto/find-projects.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
@@ -62,7 +63,11 @@ export class ProjectsController {
 
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a project' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.projectsService.remove(id);
+  @ApiQuery({ name: 'expected_version', type: Number })
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('expected_version') version: unknown,
+  ) {
+    return this.projectsService.remove(id, parseExpectedVersion(version));
   }
 }

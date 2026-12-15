@@ -17,7 +17,8 @@ describe('InvoicesService', () => {
   let invoiceRepository: {
     findOne: jest.Mock;
     delete: jest.Mock;
-    preload: jest.Mock;
+    update: jest.Mock;
+    manager: { transaction: jest.Mock };
     save: jest.Mock;
     find: jest.Mock;
   };
@@ -29,7 +30,12 @@ describe('InvoicesService', () => {
     invoiceRepository = {
       findOne: jest.fn(),
       delete: jest.fn(),
-      preload: jest.fn((data) => data),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      manager: {
+        transaction: jest.fn((run) =>
+          run({ getRepository: () => invoiceRepository }),
+        ),
+      },
       save: jest.fn(),
       find: jest.fn(),
     };
@@ -114,6 +120,7 @@ describe('InvoicesService', () => {
   const id = '123e4567-e89b-12d3-a456-426614174000';
   const existing = {
     id,
+    version: 1,
     installment_number: 1,
     status: InvoiceStatus.PAID,
     issue_date: '2025-01-01',
@@ -142,25 +149,36 @@ describe('InvoicesService', () => {
         BadRequestException,
       );
       invoiceRepository.findOne.mockResolvedValue(existing);
-      await expect(service.update(id, fields)).rejects.toThrow(
-        BadRequestException,
-      );
-      expect(invoiceRepository.save).not.toHaveBeenCalled();
+      await expect(
+        service.update(id, { ...fields, expected_version: 1 }),
+      ).rejects.toThrow(BadRequestException);
+      expect(invoiceRepository.update).not.toHaveBeenCalled();
     },
   );
 
   it('checks unchanged due dates against a new issue date', async () => {
     invoiceRepository.findOne.mockResolvedValue(existing);
     await expect(
-      service.update(id, { issue_date: new Date('2025-02-01') }),
+      service.update(id, {
+        expected_version: 1,
+        issue_date: new Date('2025-02-01'),
+      }),
     ).rejects.toThrow(BadRequestException);
   });
 
   it('clears the stored payment date when a paid invoice returns to pending', async () => {
     invoiceRepository.findOne.mockResolvedValue(existing);
-    await service.update(id, { status: InvoiceStatus.PENDING });
-    expect(invoiceRepository.save).toHaveBeenCalledWith(
-      expect.objectContaining({ status: InvoiceStatus.PENDING, paid_at: null }),
+    await service.update(id, {
+      expected_version: 1,
+      status: InvoiceStatus.PENDING,
+    });
+    expect(invoiceRepository.update).toHaveBeenCalledWith(
+      { id, version: 1, status: InvoiceStatus.PAID },
+      expect.objectContaining({
+        status: InvoiceStatus.PENDING,
+        paid_at: null,
+        version: 2,
+      }),
     );
   });
 
@@ -176,10 +194,10 @@ describe('InvoicesService', () => {
       credit_note_number: 1,
       credit_note_date: '2025-01-02',
     });
-    await expect(service.update(id, fields)).rejects.toThrow(
-      BadRequestException,
-    );
-    expect(invoiceRepository.save).not.toHaveBeenCalled();
+    await expect(
+      service.update(id, { ...fields, expected_version: 1 }),
+    ).rejects.toThrow(BadRequestException);
+    expect(invoiceRepository.update).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -187,21 +205,23 @@ describe('InvoicesService', () => {
     { status: InvoiceStatus.CANCELLED },
     { status: InvoiceStatus.PENDING, sii_number: 42 },
   ])('does not delete protected invoices %j', async (fields) => {
-    invoiceRepository.findOne.mockResolvedValue({ id, ...fields });
-    await expect(service.remove(id)).rejects.toThrow(BadRequestException);
+    invoiceRepository.findOne.mockResolvedValue({ id, version: 1, ...fields });
+    await expect(service.remove(id, 1)).rejects.toThrow(BadRequestException);
     expect(invoiceRepository.delete).not.toHaveBeenCalled();
   });
 
   it('only deletes a pending invoice without an SII number', async () => {
     invoiceRepository.findOne.mockResolvedValue({
       id,
+      version: 1,
       status: InvoiceStatus.PENDING,
       sii_number: null,
     });
     invoiceRepository.delete.mockResolvedValue({ affected: 1 });
-    await service.remove(id);
+    await service.remove(id, 1);
     expect(invoiceRepository.delete).toHaveBeenCalledWith({
       id,
+      version: 1,
       status: InvoiceStatus.PENDING,
       sii_number: expect.objectContaining({ type: 'isNull' }),
     });

@@ -20,6 +20,9 @@ export class Project {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  @Column('int', { default: 1 })
+  version: number;
+
   @Column('int', { unique: true })
   sheet: number;
 

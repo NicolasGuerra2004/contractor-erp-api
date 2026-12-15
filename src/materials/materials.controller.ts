@@ -16,6 +16,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { parseExpectedVersion } from '../common/utils/version.util';
 import { CreateMaterialDto } from './dto/create-material.dto';
 import { FindMaterialsDto } from './dto/find-materials.dto';
 import { UpdateMaterialDto } from './dto/update-material.dto';
@@ -67,7 +68,11 @@ export class MaterialsController {
 
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a purchase document' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.materialsService.remove(id);
+  @ApiQuery({ name: 'expected_version', type: Number })
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('expected_version') version: unknown,
+  ) {
+    return this.materialsService.remove(id, parseExpectedVersion(version));
   }
 }

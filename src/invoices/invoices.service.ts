@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -8,7 +9,14 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
-import { IsNull, LessThan, Not, QueryFailedError, Repository } from 'typeorm';
+import {
+  EntityManager,
+  IsNull,
+  LessThan,
+  Not,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import {
   calculateDaysOverdue,
@@ -16,6 +24,11 @@ import {
   toDateOnlyString,
 } from '../common/utils/date.util';
 import { parsePositiveInt } from '../common/utils/parse-positive-int.util';
+import {
+  checkVersion,
+  checkVersionedWrite,
+} from '../common/utils/version.util';
+import { Project } from '../projects/entities/project.entity';
 import { PaymentModality } from '../projects/enums/projects-payments.enum';
 import { ProjectsService } from '../projects/projects.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
@@ -52,7 +65,12 @@ export class InvoicesService {
       invoiceData.iva_amount,
       invoiceData.total_amount,
     );
-    this.validateCreditNoteRules(status, credit_note_number, credit_note_date);
+    this.validateCreditNoteRules(
+      status,
+      credit_note_number,
+      credit_note_date,
+      invoiceData.credit_note_reason,
+    );
 
     const parsedIssueDate = new Date(issue_date);
     const resolvedDueDate =
@@ -162,11 +180,11 @@ export class InvoicesService {
     }));
   }
 
-  async findOne(term: string) {
+  async findOne(term: string, repository = this.invoiceRepository) {
     const siiNumber = parsePositiveInt(term);
     const invoice =
       isUUID(term) || siiNumber !== null
-        ? await this.invoiceRepository.findOne({
+        ? await repository.findOne({
             where:
               siiNumber !== null ? { sii_number: siiNumber } : { id: term },
             relations: { project: { client: true } },
@@ -183,9 +201,23 @@ export class InvoicesService {
   }
 
   async update(id: string, updateInvoiceDto: UpdateInvoiceDto) {
-    const { project_id, ...toUpdate } = updateInvoiceDto;
+    try {
+      return await this.invoiceRepository.manager.transaction((manager) =>
+        this.updateInTransaction(id, updateInvoiceDto, manager),
+      );
+    } catch (error) {
+      this.handleDBExceptions(error);
+    }
+  }
 
-    const currentInvoice = await this.findOne(id);
+  private async updateInTransaction(
+    id: string,
+    { expected_version, project_id, ...toUpdate }: UpdateInvoiceDto,
+    manager: EntityManager,
+  ) {
+    const invoices = manager.getRepository(Invoice);
+    const currentInvoice = await this.findOne(id, invoices);
+    checkVersion(currentInvoice.version, expected_version);
 
     const nextStatus = toUpdate.status ?? currentInvoice.status;
     const nextNet = toUpdate.net_amount ?? currentInvoice.net_amount;
@@ -230,10 +262,16 @@ export class InvoicesService {
       nextStatus,
       nextCreditNoteNumber,
       nextCreditNoteDate,
+      toUpdate.credit_note_reason !== undefined
+        ? toUpdate.credit_note_reason
+        : currentInvoice.credit_note_reason,
     );
 
     const targetProject = project_id
-      ? await this.projectsService.findOneSimple(project_id)
+      ? await this.projectsService.findOneSimple(
+          project_id,
+          manager.getRepository(Project),
+        )
       : currentInvoice.project;
 
     if (
@@ -250,7 +288,7 @@ export class InvoicesService {
       (nextInstallment !== currentInvoice.installment_number ||
         targetProject.id !== currentInvoice.project.id)
     ) {
-      const duplicate = await this.invoiceRepository.findOne({
+      const duplicate = await invoices.findOne({
         where: {
           project: { id: targetProject.id },
           installment_number: nextInstallment,
@@ -274,27 +312,22 @@ export class InvoicesService {
           ? null
           : currentInvoice.paid_at;
 
-    const invoice = await this.invoiceRepository.preload({
-      id,
-      ...toUpdate,
-      paid_at: resolvedPaidAt,
-      ...(project_id && { project: targetProject }),
-    });
-
-    if (!invoice) {
-      throw new NotFoundException(`Invoice with id "${id}" not found`);
-    }
-
-    try {
-      await this.invoiceRepository.save(invoice);
-      return this.findOne(id);
-    } catch (error) {
-      this.handleDBExceptions(error);
-    }
+    const result = await invoices.update(
+      { id, version: expected_version, status: currentInvoice.status },
+      {
+        ...toUpdate,
+        paid_at: resolvedPaidAt,
+        ...(project_id && { project: { id: project_id } }),
+        version: expected_version + 1,
+      },
+    );
+    checkVersionedWrite(result);
+    return this.findOne(id, invoices);
   }
 
-  async remove(id: string) {
+  async remove(id: string, expectedVersion: number) {
     const invoice = await this.findOne(id);
+    checkVersion(invoice.version, expectedVersion);
 
     if (
       invoice.status !== InvoiceStatus.PENDING ||
@@ -307,12 +340,11 @@ export class InvoicesService {
 
     const result = await this.invoiceRepository.delete({
       id,
+      version: expectedVersion,
       status: InvoiceStatus.PENDING,
       sii_number: IsNull(),
     });
-    if (!result.affected) {
-      throw new ConflictException('Invoice is no longer eligible for deletion');
-    }
+    checkVersionedWrite(result);
     return { message: `Invoice #${id} deleted successfully` };
   }
 
@@ -348,6 +380,7 @@ export class InvoicesService {
     status: InvoiceStatus,
     creditNoteNumber?: number,
     creditNoteDate?: Date | string,
+    creditNoteReason?: string,
   ) {
     if (status === InvoiceStatus.CANCELLED) {
       if (!creditNoteNumber || !creditNoteDate) {
@@ -355,14 +388,19 @@ export class InvoicesService {
           'credit_note_number and credit_note_date are required when cancelling an invoice',
         );
       }
-    } else if (creditNoteNumber || creditNoteDate) {
+    } else if (
+      creditNoteNumber != null ||
+      creditNoteDate != null ||
+      creditNoteReason != null
+    ) {
       throw new BadRequestException(
-        'credit_note_number and credit_note_date can only be set when invoice status is CANCELLED',
+        'Credit note fields can only be set when invoice status is CANCELLED',
       );
     }
   }
 
   private handleDBExceptions(error: unknown): never {
+    if (error instanceof HttpException) throw error;
     if (error instanceof QueryFailedError) {
       const driverError = error.driverError as { code?: string };
 
