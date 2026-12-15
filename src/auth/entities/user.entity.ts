@@ -26,6 +26,9 @@ export class User {
   @Column('boolean', { default: true })
   is_active: boolean;
 
+  @Column('integer', { default: 0, nullable: false })
+  session_version: number;
+
   @Column('text', {
     array: true,
     default: [ValidRoles.USER],

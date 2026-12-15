@@ -10,7 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { CreateUserDto } from './dto/create-user.dto';
 import { LoginUserDto } from './dto/login-user.dto';
@@ -27,6 +27,7 @@ export class AuthService implements OnModuleInit {
     private readonly userRepository: Repository<User>,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async onModuleInit() {
@@ -54,6 +55,7 @@ export class AuthService implements OnModuleInit {
       password: await bcrypt.hash(adminPassword, 10),
       full_name: adminName,
       roles: [ValidRoles.ADMIN],
+      session_version: 0,
     });
 
     await this.userRepository.save(adminUser);
@@ -68,6 +70,7 @@ export class AuthService implements OnModuleInit {
         ...userData,
         password: await bcrypt.hash(password, 10),
         roles: roles?.length ? roles : [ValidRoles.USER],
+        session_version: 0,
       });
 
       await this.userRepository.save(user);
@@ -75,7 +78,10 @@ export class AuthService implements OnModuleInit {
 
       return {
         ...userWithoutPassword,
-        token: this.getJwtToken({ id: user.id }),
+        token: this.getJwtToken({
+          id: user.id,
+          session_version: user.session_version,
+        }),
       };
     } catch (error) {
       this.handleDBErrors(error);
@@ -94,6 +100,7 @@ export class AuthService implements OnModuleInit {
         full_name: true,
         is_active: true,
         roles: true,
+        session_version: true,
       },
     });
 
@@ -109,7 +116,10 @@ export class AuthService implements OnModuleInit {
 
     return {
       ...userWithoutPassword,
-      token: this.getJwtToken({ id: user.id }),
+      token: this.getJwtToken({
+        id: user.id,
+        session_version: user.session_version,
+      }),
     };
   }
 
@@ -117,30 +127,63 @@ export class AuthService implements OnModuleInit {
     id: string,
     { currentPassword, newPassword }: ChangePasswordDto,
   ) {
-    const user = await this.userRepository.findOne({
-      where: { id, is_active: true },
-      select: { id: true, password: true },
+    return this.dataSource.transaction(async (manager) => {
+      const users = manager.getRepository(User);
+      const user = await users.findOne({
+        where: { id, is_active: true },
+        select: {
+          id: true,
+          email: true,
+          password: true,
+          session_version: true,
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
+        throw new UnauthorizedException('Current password is incorrect');
+      }
+
+      user.password = await bcrypt.hash(newPassword, 10);
+      user.session_version += 1;
+      await users.save(user);
+
+      return { message: 'Password changed successfully' };
     });
-    if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
-      throw new UnauthorizedException('Current password is incorrect');
-    }
-
-    const result = await this.userRepository.update(
-      { id, password: user.password, is_active: true },
-      { password: await bcrypt.hash(newPassword, 10) },
-    );
-    if (!result.affected) {
-      throw new UnauthorizedException('Credentials are no longer valid');
-    }
-
-    return { message: 'Password changed successfully' };
   }
 
-  checkAuthStatus(currentUser: User) {
-    const { password: _, ...user } = currentUser;
+  async checkAuthStatus(currentUser: User) {
+    const user = await this.userRepository.findOne({
+      where: { id: currentUser.id, is_active: true },
+      select: {
+        id: true,
+        email: true,
+        full_name: true,
+        is_active: true,
+        roles: true,
+        session_version: true,
+        created_at: true,
+        updated_at: true,
+      },
+    });
+
+    if (!user || user.session_version !== currentUser.session_version) {
+      throw new UnauthorizedException('Token not valid');
+    }
+
     return {
-      ...user,
-      token: this.getJwtToken({ id: user.id }),
+      id: user.id,
+      email: user.email,
+      full_name: user.full_name,
+      is_active: user.is_active,
+      roles: user.roles,
+      session_version: user.session_version,
+      created_at: user.created_at,
+      updated_at: user.updated_at,
+      token: this.getJwtToken({
+        id: user.id,
+        session_version: user.session_version,
+      }),
     };
   }
 

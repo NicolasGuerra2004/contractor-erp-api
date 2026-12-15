@@ -58,7 +58,11 @@ describe('Contractor ERP API (e2e)', () => {
     await app.init();
     const user = await db.getRepository(User).findOneByOrFail({ email });
     expect(user.roles).toEqual(['admin']);
-    auth = 'Bearer ' + app.get(JwtService).sign({ id: user.id });
+    auth =
+      'Bearer ' +
+      app
+        .get(JwtService)
+        .sign({ id: user.id, session_version: user.session_version });
     api = request(app.getHttpServer());
   }, 30000);
 

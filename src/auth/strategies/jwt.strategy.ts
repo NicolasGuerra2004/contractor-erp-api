@@ -23,9 +23,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload): Promise<User> {
     const { id } = payload;
 
+    if (typeof payload.session_version !== 'number') {
+      throw new UnauthorizedException('Token not valid');
+    }
+
     const user = await this.userRepository.findOneBy({ id });
 
-    if (!user) {
+    if (!user || payload.session_version !== user.session_version) {
       throw new UnauthorizedException('Token not valid');
     }
 
