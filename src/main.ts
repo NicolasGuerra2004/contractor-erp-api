@@ -31,7 +31,10 @@ async function bootstrap() {
   configureApi(app);
 
   const port = configService.get<number>('PORT', 3000);
-  if (configService.get<boolean>('SWAGGER_ENABLED')) {
+  if (
+    configService.get('NODE_ENV') !== 'production' &&
+    configService.get<boolean>('SWAGGER_ENABLED')
+  ) {
     const swaggerConfig = new DocumentBuilder()
       .setTitle('Contractor ERP API')
       .setDescription(

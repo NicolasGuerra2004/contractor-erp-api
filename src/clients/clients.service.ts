@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
-import { ILike, QueryFailedError, Repository } from 'typeorm';
+import { ILike, QueryFailedError, Raw, Repository } from 'typeorm';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { cleanRut } from '../common/utils/rut.util';
 import { CreateClientDto } from './dto/create-client.dto';
@@ -41,18 +41,32 @@ export class ClientsService {
 
   async findAll(query: FindClientsDto): Promise<PaginatedResponse<Client>> {
     const { limit = 20, offset = 0, search } = query;
-    const trimmedSearch = search?.trim();
+    const trimmedSearch = search?.trim() ?? '';
+    const name = trimmedSearch.replace(/[\\%_]/g, '\\$&');
+    const rut = /^[\d.kK\s-]+$/.test(trimmedSearch)
+      ? trimmedSearch.replace(/[^\dkK]/g, '').toUpperCase()
+      : '';
 
     const [data, total] = await this.clientRepository.findAndCount({
       where: trimmedSearch
         ? [
-            { name: ILike(`%${trimmedSearch}%`) },
-            { rut: ILike(`%${cleanRut(trimmedSearch)}%`) },
+            { name: ILike(`%${name}%`) },
+            ...(rut
+              ? [
+                  {
+                    rut: Raw(
+                      (alias) =>
+                        `replace(replace(${alias}, '-', ''), '.', '') ILIKE :rut`,
+                      { rut: `%${rut}%` },
+                    ),
+                  },
+                ]
+              : []),
           ]
         : {},
       take: limit,
       skip: offset,
-      order: { created_at: 'DESC' },
+      order: { created_at: 'DESC', id: 'ASC' },
     });
 
     return {

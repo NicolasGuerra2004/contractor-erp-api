@@ -38,7 +38,7 @@ describe('MaterialsService', () => {
     overrides: Partial<CreateMaterialDto> = {},
   ): CreateMaterialDto => ({
     document_number: 'DOC-1',
-    purchase_date: new Date('2025-01-01'),
+    purchase_date: '2025-01-01',
     net_amount: 100,
     iva_amount: 19,
     total_amount: 119,

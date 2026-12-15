@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -11,6 +12,7 @@ import { UnitType } from '../enums/projects-unity.enum';
 import { Project } from './project.entity';
 
 @Entity('project_details')
+@Check('chk_project_line_total', 'total = round(quantity * unit_price)')
 export class ProjectDetail {
   @PrimaryGeneratedColumn('uuid')
   id: string;

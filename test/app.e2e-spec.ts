@@ -283,6 +283,7 @@ describe('Contractor ERP API (e2e)', () => {
       .send({
         project_id: project.id,
         status: 'PAID',
+        sii_number: 1001,
         paid_at: '2025-03-01',
         issue_date: '2025-02-28',
         net_amount: 100,

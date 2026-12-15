@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, Repository } from 'typeorm';
+import { Between, IsNull, Not, Repository } from 'typeorm';
 import { ClientsService } from '../clients/clients.service';
 import {
   calculateDaysOverdue,
@@ -63,7 +63,7 @@ export class ReportsService {
     );
 
     const activeInvoices = (project.invoices ?? []).filter(
-      (inv) => inv.status !== InvoiceStatus.CANCELLED,
+      (inv) => inv.sii_number != null && inv.status !== InvoiceStatus.CANCELLED,
     );
     const invoicedNet = activeInvoices.reduce(
       (acc, inv) => acc + inv.net_amount,
@@ -128,7 +128,8 @@ export class ReportsService {
 
     const projectBreakdown = projects.map((project) => {
       const activeInvoices = (project.invoices ?? []).filter(
-        (inv) => inv.status !== InvoiceStatus.CANCELLED,
+        (inv) =>
+          inv.sii_number != null && inv.status !== InvoiceStatus.CANCELLED,
       );
       const invoiced = activeInvoices.reduce(
         (acc, inv) => acc + inv.total_amount,
@@ -177,7 +178,7 @@ export class ReportsService {
   async getCollectionsSummary() {
     const today = getChileTodayString();
     const pendingInvoices = await this.invoiceRepository.find({
-      where: { status: InvoiceStatus.PENDING },
+      where: { status: InvoiceStatus.PENDING, sii_number: Not(IsNull()) },
       relations: {
         project: {
           client: true,
@@ -248,7 +249,11 @@ export class ReportsService {
         this.getMonthlyFigures(period),
         this.invoiceRepository.find({
           select: amountFields,
-          where: { status: InvoiceStatus.PAID, paid_at: monthRange(period) },
+          where: {
+            status: InvoiceStatus.PAID,
+            sii_number: Not(IsNull()),
+            paid_at: monthRange(period),
+          },
         }),
         this.debtRepository.find({
           select: { amount: true, is_paid: true },
@@ -256,7 +261,7 @@ export class ReportsService {
         }),
         this.invoiceRepository.find({
           select: { ...amountFields, due_date: true },
-          where: { status: InvoiceStatus.PENDING },
+          where: { status: InvoiceStatus.PENDING, sii_number: Not(IsNull()) },
         }),
       ]);
 
@@ -314,13 +319,14 @@ export class ReportsService {
     const [issuedInvoices, creditNotes, purchaseDocuments] = await Promise.all([
       this.invoiceRepository.find({
         select: { ...amountFields, status: true },
-        where: { issue_date: monthRange(period) },
+        where: { issue_date: monthRange(period), sii_number: Not(IsNull()) },
       }),
       this.invoiceRepository.find({
         select: amountFields,
         where: {
           status: InvoiceStatus.CANCELLED,
           credit_note_date: monthRange(period),
+          sii_number: Not(IsNull()),
         },
       }),
       this.purchaseDocumentRepository.find({

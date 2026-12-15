@@ -1,6 +1,5 @@
-import { Type } from 'class-transformer';
+import { IsCivilDate } from '../../common/decorators/is-civil-date.decorator';
 import {
-  IsDate,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -22,6 +21,7 @@ export class CreateInvoiceDto {
   @IsOptional()
   @IsInt()
   @IsPositive()
+  @Max(2147483647)
   sii_number?: number;
 
   @IsOptional()
@@ -36,19 +36,16 @@ export class CreateInvoiceDto {
   @Max(3)
   installment_number?: number;
 
-  @Type(() => Date)
-  @IsDate()
-  issue_date: Date;
+  @IsCivilDate()
+  issue_date: string;
 
   @ValidateIf((_, value) => value !== undefined)
-  @Type(() => Date)
-  @IsDate()
-  due_date?: Date;
+  @IsCivilDate()
+  due_date?: string;
 
   @IsOptional()
-  @Type(() => Date)
-  @IsDate()
-  paid_at?: Date;
+  @IsCivilDate()
+  paid_at?: string;
 
   @ValidateIf((_, value) => value !== undefined)
   @IsEnum(InvoiceStatus)
@@ -72,9 +69,8 @@ export class CreateInvoiceDto {
   credit_note_number?: number;
 
   @IsOptional()
-  @Type(() => Date)
-  @IsDate()
-  credit_note_date?: Date;
+  @IsCivilDate()
+  credit_note_date?: string;
 
   @IsOptional()
   @IsString()

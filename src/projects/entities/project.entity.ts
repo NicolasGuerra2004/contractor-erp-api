@@ -36,7 +36,7 @@ export class Project {
   assignee?: string;
 
   @Column({ type: 'date', utc: true })
-  date: Date;
+  date: string;
 
   @Column({
     type: 'enum',

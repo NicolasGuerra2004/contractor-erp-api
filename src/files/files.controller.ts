@@ -100,16 +100,16 @@ export class FilesController {
 
   @Get(':folder/:fileName')
   @ApiOperation({ summary: 'Download a document' })
-  downloadDocument(
+  async downloadDocument(
     @Param('folder', new ParseEnumPipe(FileFolder)) folder: FileFolder,
     @Param('fileName') fileName: string,
     @Res({ passthrough: true }) res: Response,
-  ): StreamableFile {
+  ): Promise<StreamableFile> {
     const {
       stream,
       mimeType,
       fileName: safeName,
-    } = this.filesService.getFileStream(folder, fileName);
+    } = await this.filesService.getFileStream(folder, fileName);
 
     res.set({
       'Content-Type': mimeType,

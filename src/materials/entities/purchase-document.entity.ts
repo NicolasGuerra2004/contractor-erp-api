@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -11,6 +12,11 @@ import { PurchaseDocumentType } from '../enums/purchase-document-type.enum';
 import { Material } from './material.entity';
 
 @Entity('purchase_documents')
+@Check(
+  'chk_purchase_invoice_rut',
+  `document_type <> 'INVOICE' OR
+  (supplier_rut IS NOT NULL AND supplier_rut ~ '[0-9]')`,
+)
 @Index(
   'uq_purchase_document_supplier',
   ['supplier_rut', 'document_type', 'document_number'],
@@ -40,7 +46,7 @@ export class PurchaseDocument {
   supplier?: string;
 
   @Column('varchar', { length: 15, nullable: true })
-  supplier_rut?: string;
+  supplier_rut?: string | null;
 
   @Column({ type: 'date', utc: true })
   purchase_date: Date | string;

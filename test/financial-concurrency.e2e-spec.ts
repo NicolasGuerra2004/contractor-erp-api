@@ -68,15 +68,15 @@ describe('Financial record versions (e2e)', () => {
       [legacyId],
     );
     await legacy.query(
-      `INSERT INTO invoices (project_id, status, issue_date, due_date, paid_at,
+      `INSERT INTO invoices (project_id, sii_number, status, issue_date, due_date, paid_at,
         credit_note_number, credit_note_date, net_amount, iva_amount, total_amount)
-      VALUES ($1, 'CANCELLED', '2025-01-01', '2025-01-31', '2025-01-02', 42, '2025-01-03', 100, 19, 119)`,
+      VALUES ($1, 777, 'CANCELLED', '2025-01-01', '2025-01-31', '2025-01-02', 42, '2025-01-03', 100, 19, 119)`,
       [legacyId],
     );
     await legacy.query(
       `WITH receipt AS (
-      INSERT INTO purchase_documents (document_number, purchase_date, net_amount, iva_amount, total_amount)
-      VALUES ('Legacy', '2025-01-01', 100, 19, 119) RETURNING id)
+      INSERT INTO purchase_documents (document_number, supplier_rut, purchase_date, net_amount, iva_amount, total_amount)
+      VALUES ('Legacy', '12345678-5', '2025-01-01', 100, 19, 119) RETURNING id)
       INSERT INTO materials (project_id, purchase_document_id, description, net_amount)
       SELECT $1, id, 'Original', 100 FROM receipt`,
       [legacyId],
@@ -181,8 +181,17 @@ describe('Financial record versions (e2e)', () => {
       issue_date: '2025-01-01',
       ...amounts,
     });
+  let nextSii = 1000;
+  const issuedInvoice = async () =>
+    create('invoices', {
+      project_id: await project(),
+      sii_number: nextSii++,
+      issue_date: '2025-01-01',
+      ...amounts,
+    });
   const purchase = async () =>
     create('materials', {
+      supplier_rut: '12345678-5',
       document_number: randomUUID().slice(0, 16),
       purchase_date: '2025-01-01',
       allocations: allocations(await project(), 'Original'),
@@ -276,7 +285,7 @@ describe('Financial record versions (e2e)', () => {
   };
   const pay = { status: 'PAID', paid_at: '2025-01-03' };
   it('accepts just one of cancellation and payment on the same version', async () => {
-    const id = await invoice();
+    const id = await issuedInvoice();
     const path = 'invoices/' + id;
     const winner = await race(
       'invoices',
@@ -300,7 +309,7 @@ describe('Financial record versions (e2e)', () => {
   }, 10000);
 
   it('keeps the prior payment when a current version is intentionally cancelled', async () => {
-    const path = 'invoices/' + (await invoice());
+    const path = 'invoices/' + (await issuedInvoice());
     const paid = await patch(path, { expected_version: 1, ...pay }).expect(200);
     const cancelled = await patch(path, {
       expected_version: paid.body.version,
@@ -318,7 +327,7 @@ describe('Financial record versions (e2e)', () => {
   });
 
   it('rejects incompatible credit notes via HTTP and PostgreSQL', async () => {
-    const id = await invoice();
+    const id = await issuedInvoice();
     const path = 'invoices/' + id;
     for (const fields of [
       { credit_note_reason: 'Invalid' },
@@ -348,6 +357,7 @@ describe('Financial record versions (e2e)', () => {
     const projectId = await project();
     const id = await create('invoices', {
       project_id: projectId,
+      sii_number: nextSii++,
       issue_date: '2025-01-01',
       ...amounts,
     });
@@ -466,7 +476,7 @@ describe('Financial record versions (e2e)', () => {
     } else {
       await get(path).expect(404);
     }
-    const paidPath = 'invoices/' + (await invoice());
+    const paidPath = 'invoices/' + (await issuedInvoice());
     await patch(paidPath, { expected_version: 1, ...pay }).expect(200);
     await remove(paidPath, 1).expect(409);
     await remove(paidPath, 2).expect(400);

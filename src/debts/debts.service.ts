@@ -1,12 +1,13 @@
 import {
   ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, QueryFailedError, Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { getChileTodayString } from '../common/utils/date.util';
 import { CreateDebtDto } from './dto/create-debt.dto';
@@ -14,6 +15,13 @@ import { FindDebtsDto } from './dto/find-debts.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
 import { Debt } from './entities/debt.entity';
 import { ServiceType } from './enums/service-type.enum';
+
+function normalize(value?: string | null) {
+  return value?.replace(/\s+/g, ' ').trim() || null;
+}
+
+const duplicateMessage =
+  'A debt already exists for this service, period, provider and account';
 
 @Injectable()
 export class DebtsService {
@@ -24,41 +32,17 @@ export class DebtsService {
     private readonly debtRepository: Repository<Debt>,
   ) {}
 
-  async create(createDebtDto: CreateDebtDto) {
-    const { account_number, provider, ...fields } = createDebtDto;
-    const normalizedAccount = account_number?.trim() || null;
-
-    if (createDebtDto.service_type !== ServiceType.OTRO) {
-      const existingDebt = await this.debtRepository.findOne({
-        where: {
-          service_type: createDebtDto.service_type,
-          period: createDebtDto.period,
-          account_number: normalizedAccount ?? IsNull(),
-        },
-      });
-
-      if (existingDebt) {
-        throw new ConflictException(
-          `A debt record for "${createDebtDto.service_type}" in period "${createDebtDto.period}" already exists for this account`,
-        );
-      }
-    }
-
-    const resolvedPaidAt =
-      createDebtDto.is_paid === true
-        ? (createDebtDto.paid_at ?? new Date(getChileTodayString()))
-        : createDebtDto.paid_at;
-
+  async create({ account_number, provider, ...dto }: CreateDebtDto) {
+    const debt = this.debtRepository.create({
+      ...dto,
+      account_number: normalize(account_number),
+      provider: normalize(provider),
+      is_paid: dto.is_paid ?? false,
+      paid_at: dto.is_paid ? (dto.paid_at ?? getChileTodayString()) : null,
+    });
+    await this.ensureUnique(this.debtRepository, debt);
     try {
-      const debt = this.debtRepository.create({
-        ...fields,
-        account_number: normalizedAccount,
-        provider: provider?.trim() || null,
-        paid_at: resolvedPaidAt,
-      });
-
-      await this.debtRepository.save(debt);
-      return debt;
+      return await this.debtRepository.save(debt);
     } catch (error) {
       this.handleDBExceptions(error);
     }
@@ -75,7 +59,7 @@ export class DebtsService {
       },
       take: limit,
       skip: offset,
-      order: { due_date: 'ASC' },
+      order: { due_date: 'ASC', id: 'ASC' },
     });
 
     return {
@@ -91,7 +75,7 @@ export class DebtsService {
   async findPending() {
     return this.debtRepository.find({
       where: { is_paid: false },
-      order: { due_date: 'ASC' },
+      order: { due_date: 'ASC', id: 'ASC' },
     });
   }
 
@@ -107,67 +91,56 @@ export class DebtsService {
     return debt;
   }
 
-  async update(id: string, updateDebtDto: UpdateDebtDto) {
-    const currentDebt = await this.findOne(id);
-    const { account_number, provider, ...fields } = updateDebtDto;
-
-    const nextServiceType =
-      updateDebtDto.service_type ?? currentDebt.service_type;
-    const nextPeriod = updateDebtDto.period ?? currentDebt.period;
-    const nextAccount =
-      account_number !== undefined
-        ? account_number?.trim() || null
-        : currentDebt.account_number;
-
-    if (
-      nextServiceType !== ServiceType.OTRO &&
-      (nextServiceType !== currentDebt.service_type ||
-        nextPeriod !== currentDebt.period ||
-        nextAccount !== currentDebt.account_number)
-    ) {
-      const duplicate = await this.debtRepository.findOne({
-        where: {
-          service_type: nextServiceType,
-          period: nextPeriod,
-          account_number: nextAccount ?? IsNull(),
-        },
-      });
-
-      if (duplicate && duplicate.id !== id) {
-        throw new ConflictException(
-          `A debt record for "${nextServiceType}" in period "${nextPeriod}" already exists for this account`,
-        );
-      }
-    }
-
-    const nextIsPaid = updateDebtDto.is_paid ?? currentDebt.is_paid;
-    const resolvedPaidAt =
-      nextIsPaid === true
-        ? (updateDebtDto.paid_at ??
-          currentDebt.paid_at ??
-          new Date(getChileTodayString()))
-        : updateDebtDto.paid_at;
-
-    const debt = await this.debtRepository.preload({
-      id,
-      ...fields,
-      account_number: nextAccount,
-      ...(provider !== undefined && {
-        provider: provider?.trim() || null,
-      }),
-      ...(resolvedPaidAt !== undefined && { paid_at: resolvedPaidAt }),
-    });
-
-    if (!debt) {
-      throw new NotFoundException(`Debt with id "${id}" not found`);
-    }
-
+  async update(id: string, dto: UpdateDebtDto) {
     try {
-      await this.debtRepository.save(debt);
-      return debt;
+      return await this.debtRepository.manager.transaction(async (manager) => {
+        const repository = manager.getRepository(Debt);
+        const debt = await repository.findOne({
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!debt)
+          throw new NotFoundException(`Debt with id "${id}" not found`);
+
+        const { provider, account_number, paid_at, ...changes } = dto;
+        const previousPayment = debt.is_paid ? debt.paid_at : null;
+        repository.merge(debt, changes);
+        if (provider !== undefined) debt.provider = normalize(provider);
+        if (account_number !== undefined)
+          debt.account_number = normalize(account_number);
+        debt.paid_at = debt.is_paid
+          ? (paid_at ?? previousPayment ?? getChileTodayString())
+          : null;
+        await this.ensureUnique(repository, debt);
+        return repository.save(debt);
+      });
     } catch (error) {
       this.handleDBExceptions(error);
     }
+  }
+
+  private async ensureUnique(repository: Repository<Debt>, debt: Debt) {
+    if (debt.service_type === ServiceType.OTRO) return;
+
+    // Match the expression index even for rows stored before normalization.
+    const query = repository
+      .createQueryBuilder('d')
+      .where('d.service_type = :service AND d.period = :period', {
+        service: debt.service_type,
+        period: debt.period,
+      })
+      .andWhere(
+        `lower(nullif(btrim(regexp_replace(d.provider, '[[:space:]]+', ' ', 'g')), ''))
+        IS NOT DISTINCT FROM lower(:provider)`,
+        { provider: normalize(debt.provider) },
+      )
+      .andWhere(
+        `nullif(btrim(regexp_replace(d.account_number, '[[:space:]]+', ' ', 'g')), '')
+        IS NOT DISTINCT FROM :account`,
+        { account: normalize(debt.account_number) },
+      );
+    if (debt.id) query.andWhere('d.id <> :id', { id: debt.id });
+    if (await query.getExists()) throw new ConflictException(duplicateMessage);
   }
 
   async remove(id: string) {
@@ -184,11 +157,12 @@ export class DebtsService {
   }
 
   private handleDBExceptions(error: unknown): never {
+    if (error instanceof HttpException) throw error;
     if (error instanceof QueryFailedError) {
       const driverError = error.driverError as { code?: string };
 
       if (driverError?.code === '23505') {
-        throw new ConflictException('Duplicate debt record');
+        throw new ConflictException(duplicateMessage);
       }
     }
 

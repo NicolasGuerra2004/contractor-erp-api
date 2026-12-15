@@ -58,7 +58,8 @@ describe('InvoicesService', () => {
     overrides: Partial<CreateInvoiceDto> = {},
   ): CreateInvoiceDto => ({
     project_id: 'project-id',
-    issue_date: new Date('2025-01-01'),
+    sii_number: 1,
+    issue_date: '2025-01-01',
     net_amount: 100,
     iva_amount: 19,
     total_amount: 119,
@@ -92,10 +93,7 @@ describe('InvoicesService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it.each([
-    { credit_note_number: 123 },
-    { credit_note_date: new Date('2025-01-02') },
-  ])(
+  it.each([{ credit_note_number: 123 }, { credit_note_date: '2025-01-02' }])(
     'requires both credit note fields when cancelling an invoice',
     async (creditNote) => {
       await expect(
@@ -111,7 +109,7 @@ describe('InvoicesService', () => {
       service.create(
         createDto({
           credit_note_number: 123,
-          credit_note_date: new Date('2025-01-02'),
+          credit_note_date: '2025-01-02',
         }),
       ),
     ).rejects.toThrow(BadRequestException);
@@ -121,6 +119,7 @@ describe('InvoicesService', () => {
   const existing = {
     id,
     version: 1,
+    sii_number: 1,
     installment_number: 1,
     status: InvoiceStatus.PAID,
     issue_date: '2025-01-01',
@@ -136,11 +135,11 @@ describe('InvoicesService', () => {
   };
 
   it.each([
-    { due_date: new Date('2024-12-31') },
+    { due_date: '2024-12-31' },
     {
       status: InvoiceStatus.CANCELLED,
       credit_note_number: 1,
-      credit_note_date: new Date('2024-12-31'),
+      credit_note_date: '2024-12-31',
     },
   ])(
     'rejects dates earlier than the issue date on create and patch',
@@ -161,7 +160,7 @@ describe('InvoicesService', () => {
     await expect(
       service.update(id, {
         expected_version: 1,
-        issue_date: new Date('2025-02-01'),
+        issue_date: '2025-02-01',
       }),
     ).rejects.toThrow(BadRequestException);
   });

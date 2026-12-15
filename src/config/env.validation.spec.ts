@@ -1,4 +1,5 @@
 import { envValidationSchema } from './env.validation';
+import { postgresSsl } from './postgres-ssl';
 
 describe('Environment validation', () => {
   const baseEnv = {
@@ -13,12 +14,35 @@ describe('Environment validation', () => {
 
   it.each([
     { JWT_SECRET: 's'.repeat(31) },
-    { ADMIN_PASSWORD: 's'.repeat(7) },
+    { ADMIN_PASSWORD: 's'.repeat(5) },
+    { ADMIN_PASSWORD: '🔐'.repeat(3) },
+    { ADMIN_PASSWORD: 's'.repeat(51) },
+    { DB_SSL: 'invalid' },
     { SWAGGER_ENABLED: 'invalid' },
   ])('rejects invalid settings %j', (override) => {
     expect(
       envValidationSchema.validate({ ...baseEnv, ...override }).error,
     ).toBeDefined();
+  });
+
+  it.each([6, 50])('allows administrator passwords of length %i', (length) => {
+    expect(
+      envValidationSchema.validate({
+        ...baseEnv,
+        ADMIN_PASSWORD: 'S'.repeat(length),
+      }).error,
+    ).toBeUndefined();
+  });
+
+  it('requires verification for both CLI and runtime TLS connections', () => {
+    expect(postgresSsl()).toBe(false);
+    expect(postgresSsl('false')).toBe(false);
+    expect(postgresSsl('true')).toEqual({ rejectUnauthorized: true });
+    expect(postgresSsl(true, 'line1\\nline2')).toEqual({
+      rejectUnauthorized: true,
+      ca: 'line1\nline2',
+    });
+    expect(() => postgresSsl('typo')).toThrow();
   });
 
   it.each([

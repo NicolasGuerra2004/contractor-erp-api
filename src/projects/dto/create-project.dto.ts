@@ -1,7 +1,7 @@
+import { IsCivilDate } from '../../common/decorators/is-civil-date.decorator';
 import { Type } from 'class-transformer';
 import {
   IsArray,
-  IsDate,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -39,9 +39,8 @@ export class CreateProjectDto {
   @IsNotEmpty()
   assignee?: string;
 
-  @Type(() => Date)
-  @IsDate()
-  date: Date;
+  @IsCivilDate()
+  date: string;
 
   @ValidateIf((_, value) => value !== undefined)
   @IsEnum(ProjectStatus)

@@ -149,8 +149,18 @@ describe('ReportsService', () => {
       general_expenses: 20,
       client: {},
       invoices: [
-        { status: InvoiceStatus.PENDING, net_amount: 120, total_amount: 143 },
-        { status: InvoiceStatus.CANCELLED, net_amount: 60, total_amount: 71 },
+        {
+          sii_number: 1,
+          status: InvoiceStatus.PENDING,
+          net_amount: 120,
+          total_amount: 143,
+        },
+        {
+          sii_number: 2,
+          status: InvoiceStatus.CANCELLED,
+          net_amount: 60,
+          total_amount: 71,
+        },
       ],
     });
     const result = await service.getProjectFinancialSummary('1');
@@ -241,6 +251,7 @@ describe('ReportsService', () => {
       expect.objectContaining({
         where: {
           status: InvoiceStatus.PAID,
+          sii_number: expect.anything(),
           paid_at: expect.objectContaining({
             value: ['2025-02-01', '2025-02-28'],
           }),

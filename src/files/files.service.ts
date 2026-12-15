@@ -61,13 +61,12 @@ export class FilesService {
         );
       }
 
-      const { entity, previousPath, version } = await this.updateDocumentPath(
+      const { entity, version } = await this.updateDocumentPath(
         folder,
         entityId,
         publicRoute,
         versionInput,
       );
-      this.cleanupOldRoute(folder, previousPath);
       return {
         entity,
         id: entityId,
@@ -88,11 +87,12 @@ export class FilesService {
     versionInput: unknown,
   ) {
     if (folder === FileFolder.DEBTS) {
-      const record = await this.debtRepository.findOneBy({ id });
-      if (!record)
+      const result = await this.debtRepository.update(id, {
+        receipt_path: url,
+      });
+      if (!result.affected)
         throw new NotFoundException(`debt with id "${id}" not found`);
-      await this.debtRepository.update(id, { receipt_path: url });
-      return { entity: 'debt', previousPath: record.receipt_path };
+      return { entity: 'debt' };
     }
 
     // Validate inside the upload's cleanup scope since Multer has already written the file.
@@ -113,7 +113,7 @@ export class FilesService {
         { pdf_path: url, version },
       );
       checkVersionedWrite(result);
-      return { entity, previousPath: record.pdf_path, version };
+      return { entity, version };
     }
 
     const entity = 'purchase_document';
@@ -127,15 +127,36 @@ export class FilesService {
       { receipt_path: url, version },
     );
     checkVersionedWrite(result);
-    return { entity, previousPath: record.receipt_path, version };
+    return { entity, version };
   }
 
-  getFileStream(folder: FileFolder, rawFileName: string) {
+  private hasReference(folder: FileFolder, url: string) {
+    switch (folder) {
+      case FileFolder.PROJECTS:
+        return this.projectRepository.existsBy({ pdf_path: url });
+      case FileFolder.INVOICES:
+        return this.invoiceRepository.existsBy({ pdf_path: url });
+      case FileFolder.PURCHASES:
+        return this.purchaseDocumentRepository.existsBy({ receipt_path: url });
+      case FileFolder.DEBTS:
+        return this.debtRepository.existsBy({ receipt_path: url });
+    }
+  }
+
+  async getFileStream(folder: FileFolder, rawFileName: string) {
     const safeFileName = basename(rawFileName);
     const fullPath = join(this.baseUploadPath, folder, safeFileName);
 
-    if (!existsSync(fullPath)) {
-      throw new NotFoundException(`File "${safeFileName}" not found`);
+    if (
+      safeFileName !== rawFileName ||
+      !/^[\w.-]+$/.test(safeFileName) ||
+      !(await this.hasReference(
+        folder,
+        `/api/v1/files/${folder}/${safeFileName}`,
+      )) ||
+      !existsSync(fullPath)
+    ) {
+      throw new NotFoundException('File not found');
     }
 
     return {
@@ -221,23 +242,13 @@ export class FilesService {
     }
   }
 
-  private cleanupOldRoute(folder: FileFolder, oldRoute?: string) {
-    if (!oldRoute) return;
-    const fileName = basename(oldRoute);
-    if (oldRoute === `/api/v1/files/${folder}/${fileName}`) {
-      this.deletePhysicalFile(folder, fileName);
-    }
-  }
-
   private deletePhysicalFile(folder: FileFolder, fileName: string) {
     const targetPath = join(this.baseUploadPath, folder, basename(fileName));
     if (existsSync(targetPath)) {
       try {
         unlinkSync(targetPath);
-      } catch (error) {
-        this.logger.warn(
-          `Could not delete file ${targetPath}: ${String(error)}`,
-        );
+      } catch {
+        this.logger.warn('Could not remove a rejected upload');
       }
     }
   }

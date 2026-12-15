@@ -1,13 +1,14 @@
+import { IsCivilDate } from '../../common/decorators/is-civil-date.decorator';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
-  IsDate,
   IsEnum,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   MinLength,
@@ -36,12 +37,12 @@ export class CreateMaterialDto {
 
   @IsOptional()
   @IsString()
+  @Matches(/^[0-9kK.\s-]+$/)
   @IsChileanRut()
-  supplier_rut?: string;
+  supplier_rut?: string | null;
 
-  @Type(() => Date)
-  @IsDate()
-  purchase_date: Date;
+  @IsCivilDate()
+  purchase_date: string;
 
   @IsInt()
   @Min(0)

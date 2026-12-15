@@ -1,13 +1,21 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { ServiceType } from '../enums/service-type.enum';
 
 @Entity('debts')
+@Index('uq_debt_monthly_service', { synchronize: false })
+@Check(
+  'chk_debt_payment',
+  `(is_paid = (paid_at IS NOT NULL)) AND
+  (paid_at IS NULL OR paid_at BETWEEN DATE '0001-01-01' AND DATE '9999-12-31')`,
+)
 export class Debt {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -28,10 +36,10 @@ export class Debt {
   period: string;
 
   @Column({ type: 'date', utc: true })
-  due_date: Date;
+  due_date: string;
 
   @Column({ type: 'date', utc: true, nullable: true })
-  paid_at?: Date;
+  paid_at: string | null;
 
   @Column('int')
   amount: number;

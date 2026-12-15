@@ -95,7 +95,7 @@ export class ProjectsService {
       relations: { client: true },
       take: limit,
       skip: offset,
-      order: { created_at: 'DESC' },
+      order: { created_at: 'DESC', id: 'ASC' },
     });
 
     return {
@@ -253,7 +253,16 @@ export class ProjectsService {
         );
       }
       itemNumbers.add(item.item_number);
-      if (Math.round(item.quantity * item.unit_price) !== item.total) {
+      // Convert to hundredths before multiplying. Reject extra decimals instead of rounding them.
+      const hundredths = Math.round(item.quantity * 100);
+      if (hundredths / 100 !== item.quantity) {
+        throw new BadRequestException(
+          'Quantity must have at most two decimal places',
+        );
+      }
+      const rounded =
+        (BigInt(hundredths) * BigInt(item.unit_price) + 50n) / 100n;
+      if (rounded !== BigInt(item.total)) {
         throw new BadRequestException(
           `Detail item #${item.item_number} total (${item.total}) must equal the rounded product of quantity (${item.quantity}) * unit_price (${item.unit_price})`,
         );

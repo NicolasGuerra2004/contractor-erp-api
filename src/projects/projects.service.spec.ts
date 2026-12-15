@@ -56,7 +56,7 @@ describe('ProjectsService', () => {
     client_id: 'client',
     sheet: 1,
     title: 'Project',
-    date: new Date('2025-01-01'),
+    date: '2025-01-01',
     total_net: 13,
   };
 
@@ -97,7 +97,7 @@ describe('ProjectsService', () => {
       client_id: 'client-id',
       sheet: 1,
       title: 'Project',
-      date: new Date('2025-01-01'),
+      date: '2025-01-01',
       total_net: 10,
       details: [
         {
@@ -118,7 +118,7 @@ describe('ProjectsService', () => {
       client_id: 'client-id',
       sheet: 1,
       title: 'Project',
-      date: new Date('2025-01-01'),
+      date: '2025-01-01',
       total_cost: 100,
       general_expenses: 20,
       utilities: 30,

@@ -59,7 +59,7 @@ export class AuthService implements OnModuleInit {
     });
 
     await this.userRepository.save(adminUser);
-    this.logger.log(`Initial admin user created: ${adminEmail}`);
+    this.logger.log('Initial admin user created');
   }
 
   async create(createUserDto: CreateUserDto) {
@@ -193,7 +193,7 @@ export class AuthService implements OnModuleInit {
 
   private handleDBErrors(error: any): never {
     if (error.code === '23505') {
-      throw new BadRequestException(error.detail);
+      throw new BadRequestException('A user with that email already exists');
     }
 
     this.logger.error(error);

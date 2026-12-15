@@ -17,7 +17,7 @@ import {
   Repository,
 } from 'typeorm';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
-import { cleanRut } from '../common/utils/rut.util';
+import { cleanRut, validateChileanRut } from '../common/utils/rut.util';
 import {
   checkVersion,
   checkVersionedWrite,
@@ -112,7 +112,7 @@ export class MaterialsService {
       },
       take: limit,
       skip: offset,
-      order: { purchase_date: 'DESC' },
+      order: { purchase_date: 'DESC', id: 'ASC' },
     });
 
     return {
@@ -251,7 +251,7 @@ export class MaterialsService {
   }
 
   private async ensureUniqueDocument(
-    supplierRut: string | undefined,
+    supplierRut: string | null | undefined,
     documentType: PurchaseDocumentType,
     documentNumber: string,
     currentId?: string,
@@ -259,6 +259,14 @@ export class MaterialsService {
   ) {
     if (!documentNumber)
       throw new BadRequestException('Document number is required');
+    if (
+      documentType === PurchaseDocumentType.INVOICE &&
+      !validateChileanRut(supplierRut ?? '')
+    ) {
+      throw new BadRequestException(
+        'A valid supplier_rut is required for INVOICE purchases',
+      );
+    }
     if (!supplierRut) return;
     const existing = await repository.findOne({
       select: { id: true },

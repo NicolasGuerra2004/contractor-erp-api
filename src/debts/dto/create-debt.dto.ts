@@ -1,7 +1,6 @@
-import { Type } from 'class-transformer';
+import { IsCivilDate } from '../../common/decorators/is-civil-date.decorator';
 import {
   IsBoolean,
-  IsDate,
   IsEnum,
   IsInt,
   IsOptional,
@@ -31,14 +30,12 @@ export class CreateDebtDto {
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
   period: string;
 
-  @Type(() => Date)
-  @IsDate()
-  due_date: Date;
+  @IsCivilDate()
+  due_date: string;
 
   @IsOptional()
-  @Type(() => Date)
-  @IsDate()
-  paid_at?: Date;
+  @IsCivilDate()
+  paid_at?: string | null;
 
   @IsInt()
   @IsPositive()

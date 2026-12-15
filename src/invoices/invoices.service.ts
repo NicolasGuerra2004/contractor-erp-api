@@ -72,10 +72,11 @@ export class InvoicesService {
       invoiceData.credit_note_reason,
     );
 
-    const parsedIssueDate = new Date(issue_date);
+    this.validateDraft(invoiceData.sii_number, status, paid_at);
     const resolvedDueDate =
-      due_date ?? new Date(parsedIssueDate.getTime() + 30 * 86400000);
-    this.validateDates(parsedIssueDate, resolvedDueDate, credit_note_date);
+      due_date ??
+      toDateOnlyString(new Date(Date.parse(issue_date) + 30 * 86400000));
+    this.validateDates(issue_date, resolvedDueDate, credit_note_date);
 
     const project = await this.projectsService.findOneSimple(project_id);
 
@@ -106,7 +107,7 @@ export class InvoicesService {
 
     const resolvedPaidAt =
       status === InvoiceStatus.PAID
-        ? (paid_at ?? new Date(getChileTodayString()))
+        ? (paid_at ?? getChileTodayString())
         : undefined;
 
     try {
@@ -114,7 +115,7 @@ export class InvoicesService {
         ...invoiceData,
         installment_number,
         status,
-        issue_date: parsedIssueDate,
+        issue_date,
         due_date: resolvedDueDate,
         paid_at: resolvedPaidAt,
         credit_note_number,
@@ -144,7 +145,7 @@ export class InvoicesService {
       },
       take: limit,
       skip: offset,
-      order: { issue_date: 'DESC' },
+      order: { issue_date: 'DESC', id: 'ASC' },
     });
 
     return {
@@ -164,6 +165,7 @@ export class InvoicesService {
       where: {
         status: InvoiceStatus.PENDING,
         due_date: LessThan(todayStr),
+        sii_number: Not(IsNull()),
       },
       relations: {
         project: {
@@ -251,6 +253,11 @@ export class InvoicesService {
       throw new BadRequestException('Cannot clear an assigned SII number');
     }
 
+    this.validateDraft(
+      toUpdate.sii_number ?? currentInvoice.sii_number,
+      nextStatus,
+      toUpdate.paid_at,
+    );
     this.validateDates(
       toUpdate.issue_date ?? currentInvoice.issue_date,
       toUpdate.due_date ?? currentInvoice.due_date,
@@ -305,9 +312,7 @@ export class InvoicesService {
 
     const resolvedPaidAt =
       nextStatus === InvoiceStatus.PAID
-        ? (toUpdate.paid_at ??
-          currentInvoice.paid_at ??
-          new Date(getChileTodayString()))
+        ? (toUpdate.paid_at ?? currentInvoice.paid_at ?? getChileTodayString())
         : nextStatus === InvoiceStatus.PENDING
           ? null
           : currentInvoice.paid_at;
@@ -346,6 +351,21 @@ export class InvoicesService {
     });
     checkVersionedWrite(result);
     return { message: `Invoice #${id} deleted successfully` };
+  }
+
+  private validateDraft(
+    siiNumber: number | null | undefined,
+    status: InvoiceStatus,
+    paidAt?: string | null,
+  ) {
+    if (
+      siiNumber == null &&
+      (status !== InvoiceStatus.PENDING || paidAt != null)
+    ) {
+      throw new BadRequestException(
+        'A draft invoice requires an SII number before payment or cancellation',
+      );
+    }
   }
 
   private validateDates(

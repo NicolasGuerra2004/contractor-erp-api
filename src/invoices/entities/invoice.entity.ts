@@ -1,4 +1,6 @@
 import {
+  AfterInsert,
+  AfterLoad,
   Check,
   Column,
   CreateDateColumn,
@@ -13,6 +15,12 @@ import { Project } from '../../projects/entities/project.entity';
 import { InvoiceStatus } from '../enums/invoices-status.enum';
 
 @Entity('invoices')
+@Check(
+  'chk_invoice_draft',
+  `(sii_number IS NOT NULL AND sii_number > 0) OR
+  (sii_number IS NULL AND status = 'PENDING' AND paid_at IS NULL
+    AND credit_note_number IS NULL AND credit_note_date IS NULL AND credit_note_reason IS NULL)`,
+)
 @Check(
   'chk_invoice_credit_note',
   `("status" = 'CANCELLED' AND "credit_note_number" IS NOT NULL AND "credit_note_date" IS NOT NULL)
@@ -31,6 +39,14 @@ export class Invoice {
 
   @Column('int', { unique: true, nullable: true })
   sii_number?: number;
+
+  is_draft: boolean;
+
+  @AfterLoad()
+  @AfterInsert()
+  setDraftFlag() {
+    this.is_draft = this.sii_number == null;
+  }
 
   @Column('varchar', { length: 50, nullable: true })
   purchase_order_number?: string;
