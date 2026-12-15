@@ -21,6 +21,9 @@ lerna-debug.log*
 # Tests
 /coverage
 /.nyc_output
+/AGENTS.md
+/BACKEND_FINAL_FRONTEND_CONTRACT.md
+/BACKEND_FINAL.md
 
 # IDEs and editors
 /.idea
