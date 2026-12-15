@@ -1,6 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { Request } from 'express';
 
 export const fileExtensions = new Map([
   ['application/pdf', '.pdf'],
@@ -9,15 +8,8 @@ export const fileExtensions = new Map([
   ['image/webp', '.webp'],
 ]);
 
-export const fileNamer = (
-  _req: Request,
-  file: Express.Multer.File,
-  callback: (error: Error | null, filename: string) => void,
-) => {
-  const extension = fileExtensions.get(file.mimetype);
-  if (!extension) {
-    return callback(new BadRequestException('Unsupported file type'), '');
-  }
-  const uniqueName = `${randomUUID()}${extension}`;
-  callback(null, uniqueName);
-};
+export function fileNamer(mimeType: string) {
+  const extension = fileExtensions.get(mimeType);
+  if (!extension) throw new BadRequestException('Unsupported file type');
+  return `${randomUUID()}${extension}`;
+}

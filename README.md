@@ -113,13 +113,10 @@ Para compilar la aplicación:
 npm run build
 ```
 
-## Despliegue con Docker
+## Docker y producción
 
-El `Dockerfile` ejecuta una compilación multi-stage y genera una imagen de producción. Desde la raíz del proyecto:
+Construye la imagen desde la raíz del backend con `docker build --platform linux/amd64 -t contractor-erp-api .`. La imagen ejecuta NestJS como usuario sin privilegios y escucha en `0.0.0.0` con el puerto de `PORT` (8080 por defecto en Docker).
 
-```bash
-docker build -t contractor-erp-api .
-docker run --env-file .env -p 3000:3000 contractor-erp-api
-```
+El desarrollo usa `static/uploads`. En producción se exige PostgreSQL con TLS verificado y un bucket privado de Backblaze B2. La API mantiene las mismas rutas autenticadas de archivos. El comando `npm run migration:run:prod` ejecuta las migraciones compiladas en un proceso separado.
 
-Configura las variables de entorno de producción y proporciona una base de datos PostgreSQL accesible al contenedor. Ejecuta las migraciones de producción con `npm run migration:run:prod` desde un entorno configurado para conectarse a esa base de datos antes de servir tráfico.
+Consulta la [guía de despliegue en Cloud Run y el informe de verificación](./DESPLIEGUE_CLOUD_RUN.md) para preparar secretos, documentos existentes, migraciones y publicación.

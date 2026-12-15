@@ -4,6 +4,8 @@ import { DebtsModule } from '../debts/debts.module';
 import { InvoicesModule } from '../invoices/invoices.module';
 import { MaterialsModule } from '../materials/materials.module';
 import { ProjectsModule } from '../projects/projects.module';
+import { createDocumentStorage } from './b2-storage';
+import { DocumentStorage } from './document-storage';
 import { FilesController } from './files.controller';
 import { FilesService } from './files.service';
 
@@ -16,6 +18,9 @@ import { FilesService } from './files.service';
     InvoicesModule,
   ],
   controllers: [FilesController],
-  providers: [FilesService],
+  providers: [
+    FilesService,
+    { provide: DocumentStorage, useFactory: () => createDocumentStorage() },
+  ],
 })
 export class FilesModule {}

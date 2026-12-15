@@ -1,9 +1,17 @@
 import { envValidationSchema } from './env.validation';
 import { postgresSsl } from './postgres-ssl';
+import { B2DocumentStorage, createDocumentStorage } from '../files/b2-storage';
+import { LocalDocumentStorage } from '../files/document-storage';
 
 describe('Environment validation', () => {
   const baseEnv = {
     DB_HOST: 'localhost',
+    DB_SSL: 'true',
+    B2_BUCKET: 'test-bucket',
+    B2_ENDPOINT: 'https://s3.us-west-004.backblazeb2.com',
+    B2_REGION: 'us-west-004',
+    B2_KEY_ID: 'test-only',
+    B2_APPLICATION_KEY: 'test-only',
     DB_NAME: 'test',
     DB_USERNAME: 'test',
     DB_PASSWORD: 'test',
@@ -43,6 +51,40 @@ describe('Environment validation', () => {
       ca: 'line1\nline2',
     });
     expect(() => postgresSsl('typo')).toThrow();
+    expect(() => postgresSsl(false, undefined, 'production')).toThrow();
+  });
+
+  it.each([
+    { DB_SSL: 'false' },
+    { DB_SSL: undefined },
+    { B2_BUCKET: undefined },
+    { B2_ENDPOINT: 'http://s3.us-west-004.backblazeb2.com' },
+    { B2_ENDPOINT: 'https://storage.example.com' },
+    { B2_REGION: '' },
+    { B2_KEY_ID: undefined },
+    { B2_APPLICATION_KEY: '' },
+  ])('requires TLS and B2 in production with %j', (override) => {
+    expect(
+      envValidationSchema.validate({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        ...override,
+      }).error,
+    ).toBeDefined();
+  });
+
+  it('keeps local storage for development and refuses inconsistent B2 settings in production', () => {
+    expect(createDocumentStorage({ NODE_ENV: 'development' })).toBeInstanceOf(
+      LocalDocumentStorage,
+    );
+    const env = { ...baseEnv, NODE_ENV: 'production' };
+    expect(() =>
+      createDocumentStorage({ ...env, B2_REGION: 'other' }),
+    ).toThrow();
+    expect(() => createDocumentStorage({ ...env, B2_KEY_ID: '' })).toThrow();
+    const storage = createDocumentStorage(env);
+    expect(storage).toBeInstanceOf(B2DocumentStorage);
+    if (storage instanceof B2DocumentStorage) storage.onModuleDestroy();
   });
 
   it.each([

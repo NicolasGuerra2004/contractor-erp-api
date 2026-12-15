@@ -1,13 +1,15 @@
-import { readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
 import { DataSource } from 'typeorm';
 import source from '../config/typeorm.config';
+import { B2DocumentStorage, createDocumentStorage } from './b2-storage';
+import { DocumentStorage, LocalDocumentStorage } from './document-storage';
 import { FileFolder } from './enums/file-folder.enum';
 
 export async function inventory(
   db: DataSource,
-  root = join(process.cwd(), 'static', 'uploads'),
+  root: string | DocumentStorage,
 ) {
+  const storage =
+    typeof root === 'string' ? new LocalDocumentStorage(root) : root;
   const rows: { folder: string; url: string; id: string }[] = await db.query(`
     SELECT 'projects' AS folder, pdf_path AS url, id FROM projects WHERE pdf_path IS NOT NULL
     UNION ALL SELECT 'invoices', pdf_path, id FROM invoices WHERE pdf_path IS NOT NULL
@@ -19,21 +21,12 @@ export async function inventory(
   );
   const files = [];
   for (const folder of Object.values(FileFolder)) {
-    const directory = join(root, folder);
-    const entries = await readdir(directory, { withFileTypes: true }).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return [];
-        throw error;
-      },
-    );
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const { size, mtime } = await stat(join(directory, entry.name));
-      const url = `/api/v1/files/${folder}/${entry.name}`;
+    for await (const { name, size, mtime } of storage.list(folder)) {
+      const url = `/api/v1/files/${folder}/${name}`;
       const recordId = references.get(folder + ':' + url);
       files.push({
         folder,
-        file: entry.name,
+        file: name,
         bytes: size,
         referenced: !!recordId,
         record_id: recordId ?? null,
@@ -55,18 +48,21 @@ async function printInventory() {
     installExtensions: false,
     extra: { options: '-c default_transaction_read_only=on' },
   });
-  await db.initialize();
+  const storage = createDocumentStorage();
   try {
-    console.log(JSON.stringify(await inventory(db), null, 2));
+    if (storage instanceof B2DocumentStorage) await storage.onModuleInit();
+    await db.initialize();
+    console.log(JSON.stringify(await inventory(db, storage), null, 2));
   } finally {
-    await db.destroy();
+    if (storage instanceof B2DocumentStorage) storage.onModuleDestroy();
+    if (db.isInitialized) await db.destroy();
   }
 }
 
 if (require.main === module) {
   void printInventory().catch(() => {
     console.error(
-      'Inventory failed. Check the database connection and upload directory permissions.',
+      'Inventory failed. Check the database connection and document storage permissions.',
     );
     process.exitCode = 1;
   });

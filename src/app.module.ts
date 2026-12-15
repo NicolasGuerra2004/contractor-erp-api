@@ -19,6 +19,7 @@ import { ReportsModule } from './reports/reports.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile: process.env.NODE_ENV === 'production',
       validationSchema: envValidationSchema,
     }),
     ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),
@@ -35,9 +36,12 @@ import { ReportsModule } from './reports/reports.module';
         ssl: postgresSsl(
           configService.get<boolean>('DB_SSL'),
           configService.get<string>('DB_SSL_CA'),
+          configService.get<string>('NODE_ENV'),
         ),
         autoLoadEntities: true,
         synchronize: false,
+        migrationsRun: false,
+        installExtensions: false,
       }),
     }),
     CommonModule,

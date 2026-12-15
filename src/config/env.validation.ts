@@ -21,18 +21,37 @@ function requiredSecret(minLength: number) {
     });
 }
 
+function productionSetting(schema = Joi.string()) {
+  return Joi.when('NODE_ENV', {
+    is: Joi.valid('development', 'test'),
+    otherwise: schema.required(),
+  });
+}
+
 export const envValidationSchema = Joi.object({
-  PORT: Joi.number().default(3000),
+  PORT: Joi.number().port().default(3000),
   NODE_ENV: Joi.string()
     .valid('development', 'production', 'test')
     .default('development'),
   DB_HOST: Joi.string().required(),
-  DB_PORT: Joi.number().default(5432),
+  DB_PORT: Joi.number().port().default(5432),
   DB_NAME: Joi.string().required(),
   DB_USERNAME: Joi.string().required(),
   DB_PASSWORD: Joi.string().required(),
-  DB_SSL: Joi.boolean().default(false),
+  DB_SSL: Joi.boolean()
+    .default(false)
+    .when('NODE_ENV', {
+      is: Joi.valid('development', 'test'),
+      otherwise: Joi.valid(true).required(),
+    }),
   DB_SSL_CA: Joi.string().allow('').optional(),
+  B2_BUCKET: productionSetting(Joi.string().pattern(/^[a-zA-Z0-9-]{6,63}$/)),
+  B2_ENDPOINT: productionSetting(
+    Joi.string().pattern(/^https:\/\/s3\.[a-z0-9-]+\.backblazeb2\.com\/?$/),
+  ),
+  B2_REGION: productionSetting(Joi.string().pattern(/^[a-z0-9-]+$/)),
+  B2_KEY_ID: productionSetting(),
+  B2_APPLICATION_KEY: productionSetting(),
   JWT_SECRET: requiredSecret(32),
   ADMIN_NAME: Joi.string().default('System Admin'),
   ADMIN_EMAIL: Joi.string().email().required(),

@@ -1,19 +1,10 @@
 import {
   BadRequestException,
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  closeSync,
-  createReadStream,
-  existsSync,
-  openSync,
-  readSync,
-  unlinkSync,
-} from 'fs';
-import { basename, extname, join } from 'path';
+import { basename, extname } from 'path';
 import { Repository } from 'typeorm';
 import {
   checkVersion,
@@ -24,14 +15,14 @@ import { Debt } from '../debts/entities/debt.entity';
 import { Invoice } from '../invoices/entities/invoice.entity';
 import { PurchaseDocument } from '../materials/entities/purchase-document.entity';
 import { Project } from '../projects/entities/project.entity';
+import { DocumentStorage } from './document-storage';
 import { FileFolder } from './enums/file-folder.enum';
+import { fileNamer } from './helpers/file-namer.helper';
 
 @Injectable()
 export class FilesService {
-  private readonly logger = new Logger('FilesService');
-  private readonly baseUploadPath = join(process.cwd(), 'static', 'uploads');
-
   constructor(
+    private readonly storage: DocumentStorage,
     @InjectRepository(Project)
     private readonly projectRepository: Repository<Project>,
     @InjectRepository(Invoice)
@@ -52,82 +43,78 @@ export class FilesService {
       throw new BadRequestException('Make sure that the file is uploaded');
     }
 
-    const publicRoute = `/api/v1/files/${folder}/${file.filename}`;
-    try {
-      const savedFilePath = join(this.baseUploadPath, folder, file.filename);
-      if (!this.hasValidMagicBytes(savedFilePath, file.mimetype)) {
-        throw new BadRequestException(
-          'File signature does not match a valid PDF, JPG, PNG, or WEBP file',
-        );
-      }
-
-      const { entity, version } = await this.updateDocumentPath(
-        folder,
-        entityId,
-        publicRoute,
-        versionInput,
+    if (!this.hasValidMagicBytes(file.buffer, file.mimetype)) {
+      throw new BadRequestException(
+        'File signature does not match a valid PDF, JPG, PNG, or WEBP file',
       );
-      return {
-        entity,
-        id: entityId,
-        file_name: file.filename,
-        url: publicRoute,
-        version,
-      };
+    }
+    const name = fileNamer(file.mimetype);
+    const url = `/api/v1/files/${folder}/${name}`;
+    const { entity, version, write } = await this.prepareAttachment(
+      folder,
+      entityId,
+      url,
+      versionInput,
+    );
+    await this.storage.put(folder, name, file.buffer, file.mimetype);
+    try {
+      const result = await write();
+      if (version !== undefined) checkVersionedWrite(result);
+      else if (!result.affected)
+        throw new NotFoundException(`debt with id "${entityId}" not found`);
+      return { entity, id: entityId, file_name: name, url, version };
     } catch (error) {
-      this.deletePhysicalFile(folder, file.filename);
+      await this.storage.discardRejected?.(folder, name);
       throw error;
     }
   }
 
-  private async updateDocumentPath(
+  // Reject invalid targets before uploading. The conditional UPDATE checks again
+  // after storage succeeds, without holding a DB transaction during an upload.
+  private async prepareAttachment(
     folder: FileFolder,
     id: string,
     url: string,
     versionInput: unknown,
   ) {
     if (folder === FileFolder.DEBTS) {
-      const result = await this.debtRepository.update(id, {
-        receipt_path: url,
-      });
-      if (!result.affected)
+      if (!(await this.debtRepository.existsBy({ id })))
         throw new NotFoundException(`debt with id "${id}" not found`);
-      return { entity: 'debt' };
+      return {
+        entity: 'debt',
+        version: undefined,
+        write: () => this.debtRepository.update(id, { receipt_path: url }),
+      };
     }
 
-    // Validate inside the upload's cleanup scope since Multer has already written the file.
     const expected = parseExpectedVersion(versionInput);
     const version = expected + 1;
-    if (folder === FileFolder.PROJECTS || folder === FileFolder.INVOICES) {
-      const isProject = folder === FileFolder.PROJECTS;
-      const entity = isProject ? 'project' : 'invoice';
-      const repository = isProject
-        ? this.projectRepository
-        : this.invoiceRepository;
-      const record = await repository.findOneBy({ id });
-      if (!record)
-        throw new NotFoundException(`${entity} with id "${id}" not found`);
-      checkVersion(record.version, expected);
-      const result = await repository.update(
-        { id, version: expected },
-        { pdf_path: url, version },
-      );
-      checkVersionedWrite(result);
-      return { entity, version };
-    }
-
-    const entity = 'purchase_document';
-    const repository = this.purchaseDocumentRepository;
+    const condition = { id, version: expected };
+    const purchase = folder === FileFolder.PURCHASES;
+    const project = folder === FileFolder.PROJECTS;
+    const pdfRepository = project
+      ? this.projectRepository
+      : this.invoiceRepository;
+    const entity = purchase
+      ? 'purchase_document'
+      : project
+        ? 'project'
+        : 'invoice';
+    const repository = purchase
+      ? this.purchaseDocumentRepository
+      : pdfRepository;
     const record = await repository.findOneBy({ id });
     if (!record)
       throw new NotFoundException(`${entity} with id "${id}" not found`);
     checkVersion(record.version, expected);
-    const result = await repository.update(
-      { id, version: expected },
-      { receipt_path: url, version },
-    );
-    checkVersionedWrite(result);
-    return { entity, version };
+    const write = () =>
+      purchase
+        ? this.purchaseDocumentRepository.update(condition, {
+            receipt_path: url,
+            version,
+          })
+        : pdfRepository.update(condition, { pdf_path: url, version });
+    return { entity, version, write };
   }
 
   private hasReference(folder: FileFolder, url: string) {
@@ -145,7 +132,6 @@ export class FilesService {
 
   async getFileStream(folder: FileFolder, rawFileName: string) {
     const safeFileName = basename(rawFileName);
-    const fullPath = join(this.baseUploadPath, folder, safeFileName);
 
     if (
       safeFileName !== rawFileName ||
@@ -153,32 +139,20 @@ export class FilesService {
       !(await this.hasReference(
         folder,
         `/api/v1/files/${folder}/${safeFileName}`,
-      )) ||
-      !existsSync(fullPath)
+      ))
     ) {
       throw new NotFoundException('File not found');
     }
 
     return {
-      stream: createReadStream(fullPath),
+      stream: await this.storage.open(folder, safeFileName),
       mimeType: this.resolveMimeType(safeFileName),
       fileName: safeFileName,
     };
   }
 
-  private hasValidMagicBytes(filePath: string, mimeType: string): boolean {
-    if (!existsSync(filePath)) return false;
-
-    const fd = openSync(filePath, 'r');
-    const buffer = Buffer.alloc(12);
-    let bytesRead = 0;
-
-    try {
-      bytesRead = readSync(fd, buffer, 0, 12, 0);
-    } finally {
-      closeSync(fd);
-    }
-
+  private hasValidMagicBytes(buffer: Buffer, mimeType: string): boolean {
+    const bytesRead = buffer.length;
     if (bytesRead < 4) return false;
 
     if (mimeType === 'application/pdf') {
@@ -239,17 +213,6 @@ export class FilesService {
         return 'image/webp';
       default:
         return 'application/octet-stream';
-    }
-  }
-
-  private deletePhysicalFile(folder: FileFolder, fileName: string) {
-    const targetPath = join(this.baseUploadPath, folder, basename(fileName));
-    if (existsSync(targetPath)) {
-      try {
-        unlinkSync(targetPath);
-      } catch {
-        this.logger.warn('Could not remove a rejected upload');
-      }
     }
   }
 }

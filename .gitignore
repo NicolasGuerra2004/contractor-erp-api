@@ -24,7 +24,7 @@ lerna-debug.log*
 /AGENTS.md
 /BACKEND_FINAL_FRONTEND_CONTRACT.md
 /BACKEND_FINAL.md
-
+/DESPLIEGUE_CLOUD_RUN.md
 # IDEs and editors
 /.idea
 .project
@@ -43,10 +43,22 @@ lerna-debug.log*
 
 # dotenv environment variable files
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+*.env
+!.env.example
+!.env.template
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*credentials*.json
+*service-account*.json
+*service_account*.json
+*-firebase-adminsdk-*.json
+secrets/
+.gcloud/
 
 # temp directory
 .temp

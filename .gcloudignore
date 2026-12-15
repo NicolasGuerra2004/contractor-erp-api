@@ -1,0 +1,21 @@
+# Allow only inputs consumed by the Docker build.
+*
+!/Dockerfile
+!/.dockerignore
+!/package.json
+!/package-lock.json
+!/nest-cli.json
+!/tsconfig.json
+!/tsconfig.build.json
+!/src/
+!/src/**/
+!/src/**/*.ts
+**/*.spec.ts
+**/*.e2e-spec.ts
+**/.env
+**/.env.*
+**/.npmrc
+**/*.key
+**/*.pem
+**/secrets/**
+**/node_modules/**

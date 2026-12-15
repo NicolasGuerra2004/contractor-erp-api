@@ -1,7 +1,7 @@
 import {
-  BadRequestException,
   Controller,
   Get,
+  Logger,
   Param,
   ParseEnumPipe,
   ParseUUIDPipe,
@@ -21,16 +21,12 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { isEnum, isUUID } from 'class-validator';
 import type { Response } from 'express';
-import { mkdir } from 'fs';
-import { diskStorage } from 'multer';
-import { join } from 'path';
+import { memoryStorage } from 'multer';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { FileFolder } from './enums/file-folder.enum';
 import { FilesService } from './files.service';
 import { fileFilter } from './helpers/file-filter.helper';
-import { fileNamer } from './helpers/file-namer.helper';
 
 @Controller('files')
 @Auth()
@@ -66,27 +62,10 @@ export class FilesController {
       limits: {
         fileSize: 10 * 1024 * 1024,
         files: 1,
+        fields: 8,
+        fieldSize: 16 * 1024,
       },
-      storage: diskStorage({
-        destination: (req, _file, callback) => {
-          const { folder, id } = req.params;
-          if (
-            typeof folder !== 'string' ||
-            !isEnum(folder, FileFolder) ||
-            !isUUID(id)
-          ) {
-            return callback(
-              new BadRequestException('Invalid upload folder or entity ID'),
-              '',
-            );
-          }
-          const uploadDir = join(process.cwd(), 'static', 'uploads', folder);
-          mkdir(uploadDir, { recursive: true }, (error) =>
-            callback(error, uploadDir),
-          );
-        },
-        filename: fileNamer,
-      }),
+      storage: memoryStorage(),
     }),
   )
   uploadDocument(
@@ -118,6 +97,8 @@ export class FilesController {
       'Cache-Control': 'private, no-store',
     });
 
-    return new StreamableFile(stream);
+    return new StreamableFile(stream).setErrorLogger(() => {
+      Logger.error('Document stream interrupted', 'FilesController');
+    });
   }
 }
