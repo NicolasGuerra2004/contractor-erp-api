@@ -28,6 +28,16 @@ export class ReportsController {
     return this.reportsService.getClientSummary(term);
   }
 
+  @Get('notifications')
+  @ApiQuery({ name: 'accounts', required: false, enum: ['1'] })
+  @ApiQuery({ name: 'details', required: false, enum: ['1'] })
+  notifications(
+    @Query('accounts') accounts?: string,
+    @Query('details') details?: string,
+  ) {
+    return this.reportsService.notifications(accounts === '1', details === '1');
+  }
+
   @Get('collections')
   @ApiOperation({ summary: 'Get the collections summary' })
   getCollectionsSummary() {

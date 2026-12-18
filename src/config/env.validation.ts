@@ -66,6 +66,6 @@ export const envValidationSchema = Joi.object({
     (env: { NODE_ENV: string }) => env.NODE_ENV !== 'production',
   ),
   CORS_ORIGINS: Joi.string().default(
-    'http://localhost:5173,http://localhost:1420,tauri://localhost,http://tauri.localhost',
+    'http://localhost:5173,http://localhost:1420,tauri://localhost,http://tauri.localhost,https://tauri.localhost',
   ),
 });

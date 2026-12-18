@@ -1,4 +1,8 @@
-import { Logger, NotFoundException } from '@nestjs/common';
+import {
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import {
   mkdir,
   open,
@@ -24,6 +28,7 @@ export abstract class DocumentStorage {
     bytes: Buffer,
     mime: string,
   ): Promise<void>;
+  abstract hasFile(folder: FileFolder, name: string): Promise<boolean>;
   abstract open(folder: FileFolder, name: string): Promise<Readable>;
   abstract list(folder: FileFolder): AsyncIterable<StoredFile>;
   // Only for a newly created file whose association was rejected.
@@ -41,6 +46,16 @@ export class LocalDocumentStorage extends DocumentStorage {
     const directory = join(this.root, folder);
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, name), bytes, { flag: 'wx' });
+  }
+
+  async hasFile(folder: FileFolder, name: string) {
+    try {
+      const file = await stat(join(this.root, folder, name));
+      return file.isFile() && file.size > 0;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw new ServiceUnavailableException('Document storage unavailable');
+    }
   }
 
   async open(folder: FileFolder, name: string) {

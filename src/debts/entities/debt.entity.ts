@@ -9,8 +9,14 @@ import {
 } from 'typeorm';
 import { ServiceType } from '../enums/service-type.enum';
 
+export enum Recurrence {
+  MONTHLY = 'MONTHLY',
+  ONE_TIME = 'ONE_TIME',
+}
+
 @Entity('debts')
 @Index('uq_debt_monthly_service', { synchronize: false })
+@Check('chk_debt_recurrence', "recurrence IN ('MONTHLY','ONE_TIME')")
 @Check(
   'chk_debt_payment',
   `(is_paid = (paid_at IS NOT NULL)) AND
@@ -19,6 +25,9 @@ import { ServiceType } from '../enums/service-type.enum';
 export class Debt {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Column('varchar', { length: 10, default: Recurrence.MONTHLY })
+  recurrence: Recurrence;
 
   @Column({
     type: 'enum',

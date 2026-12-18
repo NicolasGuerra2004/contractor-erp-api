@@ -19,3 +19,16 @@
 **/*.pem
 **/secrets/**
 **/node_modules/**
+**/*.test.ts
+**/__tests__/**
+**/fixtures/**
+**/test/**
+**/tests/**
+**/*.local/**
+**/backups/**
+**/capturas/**
+**/uploads/**
+**/dumps/**
+**/logs/**
+**/credentials/**
+**/seeds/**

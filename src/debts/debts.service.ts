@@ -13,7 +13,7 @@ import { getChileTodayString } from '../common/utils/date.util';
 import { CreateDebtDto } from './dto/create-debt.dto';
 import { FindDebtsDto } from './dto/find-debts.dto';
 import { UpdateDebtDto } from './dto/update-debt.dto';
-import { Debt } from './entities/debt.entity';
+import { Debt, Recurrence } from './entities/debt.entity';
 import { ServiceType } from './enums/service-type.enum';
 
 function normalize(value?: string | null) {
@@ -120,15 +120,23 @@ export class DebtsService {
   }
 
   private async ensureUnique(repository: Repository<Debt>, debt: Debt) {
-    if (debt.service_type === ServiceType.OTRO) return;
+    if (
+      debt.recurrence === Recurrence.ONE_TIME ||
+      debt.service_type === ServiceType.OTRO
+    )
+      return;
 
     // Match the expression index even for rows stored before normalization.
     const query = repository
       .createQueryBuilder('d')
-      .where('d.service_type = :service AND d.period = :period', {
-        service: debt.service_type,
-        period: debt.period,
-      })
+      .where(
+        'd.service_type = :service AND d.period = :period AND d.recurrence = :recurrence',
+        {
+          recurrence: Recurrence.MONTHLY,
+          service: debt.service_type,
+          period: debt.period,
+        },
+      )
       .andWhere(
         `lower(nullif(btrim(regexp_replace(d.provider, '[[:space:]]+', ' ', 'g')), ''))
         IS NOT DISTINCT FROM lower(:provider)`,

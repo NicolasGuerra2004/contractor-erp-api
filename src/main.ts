@@ -46,6 +46,14 @@ async function bootstrap() {
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+  // Existing local env files may only list the old HTTP WebView2 origin.
+  if (
+    !production &&
+    allowedOrigins.includes('http://tauri.localhost') &&
+    !allowedOrigins.includes('https://tauri.localhost')
+  ) {
+    allowedOrigins.push('https://tauri.localhost');
+  }
   app.enableCors({
     origin: allowedOrigins,
     credentials: true,
@@ -54,6 +62,7 @@ async function bootstrap() {
   configureApi(app);
 
   const port = configService.get<number>('PORT', 3000);
+  const host = production ? '0.0.0.0' : '127.0.0.1';
   if (
     configService.get('NODE_ENV') !== 'production' &&
     configService.get<boolean>('SWAGGER_ENABLED')
@@ -63,7 +72,7 @@ async function bootstrap() {
       .setDescription(
         'API REST para gestión de proyectos, presupuestos, compras, facturación SII, cobranzas y documentos.',
       )
-      .setVersion('1.0')
+      .setVersion('0.2.0')
       .addBearerAuth()
       .build();
 
@@ -72,7 +81,7 @@ async function bootstrap() {
     logger.log(`Swagger docs available at http://localhost:${port}/api/docs`);
   }
 
-  await app.listen(port, '0.0.0.0');
+  await app.listen(port, host);
   logger.log(`App running on port ${port}`);
 }
 void bootstrap().catch((error: unknown) => {

@@ -1,3 +1,5 @@
+import { Body } from '@nestjs/common';
+import { OrderDto } from '../projects/dto/order.dto';
 import {
   Controller,
   Get,
@@ -34,6 +36,28 @@ import { fileFilter } from './helpers/file-filter.helper';
 @ApiBearerAuth()
 export class FilesController {
   constructor(private readonly filesService: FilesService) {}
+
+  @Post('orders/:id')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      fileFilter,
+      limits: {
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+        fields: 2,
+        fieldSize: 256,
+      },
+      storage: memoryStorage(),
+    }),
+  )
+  uploadOrder(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() data: OrderDto,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.filesService.attachOrder(id, data, file);
+  }
 
   @Post(':folder/:id')
   @ApiOperation({ summary: 'Upload a document' })

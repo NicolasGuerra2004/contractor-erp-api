@@ -1,3 +1,13 @@
+import { DocumentStorage } from '../files/document-storage';
+import { FileFolder } from '../files/enums/file-folder.enum';
+import { paymentPlan } from './payment-plan';
+import { PaymentModality } from './enums/projects-payments.enum';
+import { ProjectStatus } from './enums/projects-status.enum';
+import {
+  billingProgress,
+  hasValidAdjustmentConfirmation,
+  isIssued,
+} from './billing';
 import {
   BadRequestException,
   ConflictException,
@@ -12,7 +22,7 @@ import { isUUID } from 'class-validator';
 import {
   DataSource,
   EntityManager,
-  ILike,
+  Brackets,
   Not,
   QueryFailedError,
   Repository,
@@ -20,7 +30,6 @@ import {
 import { ClientsService } from '../clients/clients.service';
 import { Client } from '../clients/entities/client.entity';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
-import { parsePositiveInt } from '../common/utils/parse-positive-int.util';
 import {
   checkVersion,
   checkVersionedWrite,
@@ -33,6 +42,7 @@ import { FindProjectsDto } from './dto/find-projects.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 import { ProjectDetail } from './entities/project-details.entity';
 import { Project } from './entities/project.entity';
+import { ProjectClosureAdjustment } from './entities/project-closure-adjustment.entity';
 
 @Injectable()
 export class ProjectsService {
@@ -44,76 +54,199 @@ export class ProjectsService {
     @InjectRepository(ProjectDetail)
     private readonly projectDetailRepository: Repository<ProjectDetail>,
     private readonly clientsService: ClientsService,
+    private readonly storage: DocumentStorage,
     private readonly dataSource: DataSource,
   ) {}
 
   async create(createProjectDto: CreateProjectDto) {
-    const { client_id, details = [], ...projectData } = createProjectDto;
+    const {
+      client_id,
+      details = [],
+      additional_number = 0,
+      parent_project_id,
+      ...projectData
+    } = createProjectDto;
 
-    this.validateDetailsAmounts(details);
+    if (projectData.status === ProjectStatus.PAID)
+      throw new BadRequestException('Paid project requires invoices');
+    if (
+      (additional_number === 0 && parent_project_id) ||
+      (additional_number > 0 && !parent_project_id)
+    )
+      throw new BadRequestException(
+        'An additional project must reference its original project',
+      );
+    if (projectData.assignee_email && !projectData.assignee?.trim())
+      throw new BadRequestException('Missing assignee for email');
+    const cost = this.validateDetailsAmounts(details);
+    projectData.total_cost ??= cost;
+    if (cost !== projectData.total_cost)
+      throw new BadRequestException('Invalid details cost');
     this.validateProjectTotals(
       projectData.total_cost ?? 0,
       projectData.general_expenses ?? 0,
       projectData.utilities ?? 0,
       projectData.total_net,
+      projectData.markup_bps,
     );
 
-    const client = await this.clientsService.findOneById(client_id);
-
+    projectData.payment_plan = paymentPlan(
+      projectData.total_net,
+      projectData.payment_modality,
+      projectData.payment_plan,
+    );
     try {
-      const project = this.projectRepository.create({
-        ...projectData,
-        client,
-        details: details.map((detail) =>
-          this.projectDetailRepository.create(detail),
-        ),
-      });
+      return await this.dataSource.transaction(async (manager) => {
+        const projects = manager.getRepository(Project);
+        const client = await this.clientsService.findOneById(
+          client_id,
+          manager.getRepository(Client),
+        );
+        let parent: Project | null = null;
+        if (parent_project_id) {
+          parent = await this.findOneSimple(parent_project_id, projects, true);
+          if (
+            parent.additional_number !== 0 ||
+            parent.sheet !== projectData.sheet ||
+            parent.client.id !== client_id
+          )
+            throw new BadRequestException(
+              'The additional project must use its original project number and client',
+            );
+        }
 
-      await this.projectRepository.save(project);
-      return project;
+        const project = projects.create({
+          ...projectData,
+          additional_number,
+          parent_project: parent,
+          client,
+          details: details.map((detail, position) =>
+            Object.assign(manager.getRepository(ProjectDetail).create(detail), {
+              position,
+            }),
+          ),
+        });
+        await projects.save(project);
+        project.setCommercialSheet();
+        return project;
+      });
     } catch (error) {
       this.handleDBExceptions(error);
     }
   }
 
-  async findAll(query: FindProjectsDto): Promise<PaginatedResponse<Project>> {
-    const { limit = 20, offset = 0, search, status } = query;
-    const trimmedSearch = search?.trim();
-    const numericSheet = parsePositiveInt(trimmedSearch ?? '');
-    const baseFilter = status ? { status } : {};
+  async findAll(query: FindProjectsDto): Promise<
+    PaginatedResponse<Project> & {
+      counts?: Partial<Record<ProjectStatus, number>>;
+    }
+  > {
+    const {
+      limit = 20,
+      offset = 0,
+      search,
+      status,
+      month,
+      year,
+      order,
+    } = query;
+    const list = this.projectRepository
+      .createQueryBuilder('p')
+      .innerJoinAndSelect('p.client', 'c');
+    const term = search?.trim();
+    if (term) {
+      const identifier = this.parseFolioIdentifier(term);
+      list.andWhere(
+        new Brackets((where) => {
+          where.where('p.title ILIKE :term OR c.name ILIKE :term', {
+            term: '%' + term.replace(/[\\%_]/g, '\\$&') + '%',
+          });
+          if (identifier)
+            where.orWhere(
+              identifier.additional_number === undefined
+                ? 'p.sheet = :sheet'
+                : '(p.sheet = :sheet AND p.additional_number = :additional_number)',
+              identifier,
+            );
+        }),
+      );
+    }
+    if (month) list.andWhere('EXTRACT(MONTH FROM p.date) = :month', { month });
+    if (year) list.andWhere('EXTRACT(YEAR FROM p.date) = :year', { year });
+    const counts: Partial<Record<ProjectStatus, number>> = {};
+    if (order) {
+      const groups = await list
+        .clone()
+        .select('p.status', 'status')
+        .addSelect('COUNT(*)::int', 'n')
+        .groupBy('p.status')
+        .getRawMany<{ status: ProjectStatus; n: number }>();
+      for (const group of groups) counts[group.status] = group.n;
+    }
+    if (status) list.andWhere('p.status = :status', { status });
+    const total = order
+      ? status
+        ? (counts[status] ?? 0)
+        : Object.values(counts).reduce((a, b) => a + b, 0)
+      : await list.getCount();
+    const data = await list
+      .orderBy('p.sheet', order ?? 'DESC')
+      .addOrderBy('p.additional_number', 'ASC')
+      .limit(limit)
+      .offset(offset)
+      .getMany();
+    if (order && data.length) {
+      const invoices = await this.projectRepository.manager
+        .createQueryBuilder(Invoice, 'i')
+        .select('i.project_id', 'project_id')
+        .addSelect('i.sii_number', 'sii_number')
+        .addSelect('i.status', 'status')
+        .addSelect('i.total_amount', 'total_amount')
+        .addSelect('i.pdf_path', 'pdf_path')
+        .where('i.project_id IN (:...ids)', { ids: data.map((p) => p.id) })
+        .orderBy('i.installment_number', 'ASC')
+        .getRawMany<
+          Pick<
+            Invoice,
+            'status' | 'sii_number' | 'total_amount' | 'pdf_path'
+          > & { project_id: string }
+        >();
+      for (const p of data) {
+        const rows = invoices.filter((i) => i.project_id === p.id);
+        const { gross, invoiced, paid } = billingProgress(p.total_net, rows);
+        Object.assign(p, {
+          billing: {
+            gross,
+            invoiced,
+            paid,
+            numbers: rows.filter(isIssued).map((i) => i.sii_number),
+          },
+        });
+      }
+    }
+    return { data, meta: { total, limit, offset }, ...(order && { counts }) };
+  }
 
-    const [data, total] = await this.projectRepository.findAndCount({
-      where: trimmedSearch
-        ? [
-            { ...baseFilter, title: ILike(`%${trimmedSearch}%`) },
-            { ...baseFilter, client: { name: ILike(`%${trimmedSearch}%`) } },
-            ...(numericSheet !== null
-              ? [{ ...baseFilter, sheet: numericSheet }]
-              : []),
-          ]
-        : baseFilter,
-      relations: { client: true },
-      take: limit,
-      skip: offset,
-      order: { created_at: 'DESC', id: 'ASC' },
-    });
-
-    return {
-      data,
-      meta: {
-        total,
-        limit,
-        offset,
-      },
-    };
+  contacts(clientId: string) {
+    return this.projectRepository
+      .createQueryBuilder('p')
+      .select('p.assignee', 'assignee')
+      .addSelect('p.assignee_email', 'assignee_email')
+      .where('p.client_id = :clientId AND p.assignee IS NOT NULL', { clientId })
+      .distinct(true)
+      .orderBy('p.assignee', 'ASC')
+      .getRawMany<{ assignee: string; assignee_email: string | null }>();
   }
 
   async findOneSimple(
     id: string,
     repository = this.projectRepository,
+    lock = false,
   ): Promise<Project> {
     const project = await repository.findOne({
       where: { id },
+      ...(lock && {
+        lock: { mode: 'pessimistic_write' as const, tables: ['projects'] },
+      }),
       relations: { client: true },
     });
 
@@ -125,18 +258,29 @@ export class ProjectsService {
   }
 
   async findOne(term: string, repository = this.projectRepository) {
-    const sheet = parsePositiveInt(term);
+    const identifier = this.parseFolioIdentifier(term);
     const project =
-      isUUID(term) || sheet !== null
+      isUUID(term) || identifier
         ? await repository.findOne({
-            where: sheet !== null ? { sheet } : { id: term },
+            where: isUUID(term)
+              ? { id: term }
+              : identifier?.additional_number === undefined
+                ? { sheet: identifier!.sheet, additional_number: 0 }
+                : {
+                    sheet: identifier.sheet,
+                    additional_number: identifier.additional_number,
+                  },
             relations: {
               client: true,
               details: true,
+              orders: true,
               materials: true,
               invoices: true,
+              parent_project: true,
+              related_projects: { client: true },
+              closure_adjustments: true,
             },
-            order: { details: { item_number: 'ASC' } },
+            relationLoadStrategy: 'query',
           })
         : null;
 
@@ -146,7 +290,22 @@ export class ProjectsService {
       );
     }
 
-    return project;
+    project.details?.sort(
+      (a, b) => a.position - b.position || a.id.localeCompare(b.id),
+    );
+    project.orders.sort((a, b) => a.date.localeCompare(b.date));
+    const activeAdjustment = project.closure_adjustments?.find(
+      (adjustment) => adjustment.active,
+    );
+    const progress = billingProgress(project.total_net, project.invoices);
+    if (activeAdjustment) {
+      progress.pending_invoice = 0;
+      progress.pending_payment = 0;
+    }
+    return Object.assign(project, {
+      progress,
+      active_closure_adjustment: activeAdjustment ?? null,
+    });
   }
 
   async update(id: string, updateProjectDto: UpdateProjectDto) {
@@ -161,17 +320,72 @@ export class ProjectsService {
 
   private async updateInTransaction(
     id: string,
-    { expected_version, client_id, details, ...toUpdate }: UpdateProjectDto,
+    {
+      expected_version,
+      client_id,
+      details,
+      work_completed_confirmation,
+      adjustment_confirmation,
+      ...toUpdate
+    }: UpdateProjectDto,
     manager: EntityManager,
   ) {
     const projects = manager.getRepository(Project);
-    const currentProject = await this.findOneSimple(id, projects);
+    const currentProject = await this.findOneSimple(id, projects, true);
     checkVersion(currentProject.version, expected_version);
+    if (
+      adjustment_confirmation &&
+      (currentProject.status === ProjectStatus.PAID ||
+        toUpdate.status !== ProjectStatus.PAID)
+    )
+      throw new BadRequestException(
+        'A closure adjustment confirmation is only valid for a new paid closure',
+      );
+    if (
+      work_completed_confirmation !== undefined &&
+      (currentProject.status === ProjectStatus.PAID ||
+        toUpdate.status !== ProjectStatus.PAID)
+    )
+      throw new BadRequestException(
+        'Work completion confirmation is only valid when closing a project',
+      );
 
-    if (details !== undefined) {
-      this.validateDetailsAmounts(details);
+    const editingBudget =
+      details !== undefined ||
+      [
+        toUpdate.total_net,
+        toUpdate.total_cost,
+        toUpdate.utilities,
+        toUpdate.general_expenses,
+        toUpdate.markup_bps,
+      ].some((value) => value !== undefined);
+    if (editingBudget) {
+      const lines =
+        details ?? (await manager.findBy(ProjectDetail, { project: { id } }));
+      const cost = this.validateDetailsAmounts(lines);
+      if ((toUpdate.total_cost ?? currentProject.total_cost) !== cost)
+        throw new BadRequestException('Invalid details cost');
     }
 
+    const contact =
+      toUpdate.assignee === undefined
+        ? currentProject.assignee
+        : toUpdate.assignee;
+    const email =
+      toUpdate.assignee_email === undefined
+        ? currentProject.assignee_email
+        : toUpdate.assignee_email;
+    if (email && !contact?.trim())
+      throw new BadRequestException('Missing assignee for email');
+    if (
+      client_id &&
+      client_id !== currentProject.client.id &&
+      (currentProject.additional_number ||
+        (await projects.existsBy({ parent_project: { id } })))
+    )
+      throw new BadRequestException(
+        'An additional project must share the original client',
+      );
     const changesBilling =
       (client_id !== undefined && client_id !== currentProject.client.id) ||
       (toUpdate.payment_modality !== undefined &&
@@ -195,7 +409,148 @@ export class ProjectsService {
     const nextUtilities = toUpdate.utilities ?? currentProject.utilities;
     const nextNet = toUpdate.total_net ?? currentProject.total_net;
 
-    this.validateProjectTotals(nextCost, nextExpenses, nextUtilities, nextNet);
+    if (editingBudget)
+      this.validateProjectTotals(
+        nextCost,
+        nextExpenses,
+        nextUtilities,
+        nextNet,
+        toUpdate.markup_bps === undefined
+          ? currentProject.markup_bps
+          : toUpdate.markup_bps,
+      );
+    const mode = toUpdate.payment_modality ?? currentProject.payment_modality;
+    const modeChanged = mode !== currentProject.payment_modality;
+    const original = currentProject.payment_plan;
+    if (
+      toUpdate.payment_plan ||
+      modeChanged ||
+      (original && nextNet !== currentProject.total_net)
+    ) {
+      // Never silently redistribute negotiated amounts on an older client's budget edit.
+      let plan = toUpdate.payment_plan;
+      if (!plan && !modeChanged && original) {
+        plan =
+          mode === PaymentModality.SINGLE_PAYMENT
+            ? [
+                {
+                  amount: nextNet + Math.round((nextNet * 19) / 100),
+                  expected_date: original[0].expected_date,
+                },
+              ]
+            : original;
+      }
+      toUpdate.payment_plan = paymentPlan(nextNet, mode, plan);
+      if (
+        !original &&
+        !modeChanged &&
+        mode === PaymentModality.DOWN_PAYMENT &&
+        (await manager.getRepository(Invoice).existsBy({
+          project: { id },
+          installment_number: 3,
+          status: Not(InvoiceStatus.CANCELLED),
+        }))
+      )
+        throw new BadRequestException(
+          'Historical installment outside payment plan',
+        );
+    }
+    const adjustments = manager.getRepository(ProjectClosureAdjustment);
+    const activeAdjustment = await adjustments.findOneBy({
+      project: { id },
+      active: true,
+    });
+    if (currentProject.status === ProjectStatus.PAID && editingBudget) {
+      const progress = billingProgress(
+        nextNet,
+        await manager.findBy(Invoice, { project: { id } }),
+      );
+      if (
+        (activeAdjustment &&
+          (!progress.can_close_with_adjustment ||
+            progress.difference !== activeAdjustment.difference)) ||
+        (!activeAdjustment && !progress.can_close)
+      )
+        throw new BadRequestException(
+          'Reopen the paid project before changing its accepted billing balance',
+        );
+    }
+
+    const isNewClosure =
+      toUpdate.status === ProjectStatus.PAID &&
+      currentProject.status !== ProjectStatus.PAID;
+    if (isNewClosure) {
+      if (!work_completed_confirmation)
+        throw new BadRequestException(
+          'Confirm that the work is finished before closing the project',
+        );
+      if (currentProject.status !== ProjectStatus.COMPLETED)
+        throw new BadRequestException(
+          'Complete the work before closing the project as paid',
+        );
+      const issued = await manager.findBy(Invoice, { project: { id } });
+      const progress = billingProgress(nextNet, issued);
+      if (!progress.issued)
+        throw new BadRequestException({
+          code: 'NO_ISSUED_INVOICE',
+          message: 'No issued invoice',
+        });
+      if (!progress.settled)
+        throw new BadRequestException({
+          code: 'UNPAID_INVOICE',
+          message: 'Unpaid issued invoice',
+        });
+      if (progress.missing)
+        throw new BadRequestException({
+          code: 'INVOICE_PDF',
+          message: 'Paid project invoice PDF unavailable',
+        });
+      if (Math.abs(progress.difference) > 1000)
+        throw new BadRequestException({
+          code: 'OUTSIDE_TOLERANCE',
+          message: 'Billing difference exceeds tolerance',
+        });
+      if (progress.can_close && adjustment_confirmation)
+        throw new BadRequestException(
+          'An adjustment confirmation is not needed for an exact closure',
+        );
+      if (progress.can_close_with_adjustment) {
+        if (
+          !adjustment_confirmation ||
+          !hasValidAdjustmentConfirmation(progress, adjustment_confirmation)
+        )
+          throw new BadRequestException(
+            'Confirm the exact billing difference and provide an adjustment reason',
+          );
+        await adjustments.save(
+          adjustments.create({
+            project: currentProject,
+            difference: progress.difference,
+            reason: adjustment_confirmation.reason.trim(),
+            active: true,
+          }),
+        );
+      }
+      // Recheck only at closure. A stored path can outlive its object.
+      for (const invoice of issued.filter(isIssued)) {
+        const name =
+          /^\/api\/v1\/files\/invoices\/([\w.-]+\.[pP][dD][fF])$/.exec(
+            invoice.pdf_path ?? '',
+          )?.[1];
+        if (!name || !(await this.storage.hasFile(FileFolder.INVOICES, name)))
+          throw new BadRequestException({
+            code: 'INVOICE_PDF',
+            message: 'Paid project invoice PDF unavailable',
+          });
+      }
+    } else if (
+      currentProject.status === ProjectStatus.PAID &&
+      toUpdate.status !== undefined &&
+      toUpdate.status !== ProjectStatus.PAID &&
+      activeAdjustment
+    ) {
+      await adjustments.update({ id: activeAdjustment.id }, { active: false });
+    }
 
     if (client_id) {
       await this.clientsService.findOneById(
@@ -217,7 +572,10 @@ export class ProjectsService {
     if (details !== undefined) {
       await manager.delete(ProjectDetail, { project: { id } });
       if (details.length) {
-        const rows = manager.create(ProjectDetail, details);
+        const rows = manager.create(
+          ProjectDetail,
+          details.map((d, position) => Object.assign({}, d, { position })),
+        );
         for (const row of rows) row.project = currentProject;
         await manager.insert(ProjectDetail, rows);
       }
@@ -227,32 +585,65 @@ export class ProjectsService {
   }
 
   async remove(id: string, expectedVersion: number) {
-    const project = await this.findOneSimple(id);
-    checkVersion(project.version, expectedVersion);
-
     try {
-      const result = await this.projectRepository.delete({
-        id,
-        version: expectedVersion,
+      return await this.dataSource.transaction(async (manager) => {
+        const projects = manager.getRepository(Project);
+        const project = await this.findOneSimple(id, projects, true);
+        checkVersion(project.version, expectedVersion);
+        if (await projects.existsBy({ parent_project: { id } }))
+          throw new BadRequestException(
+            'Resolve the related additional projects before deleting the original',
+          );
+
+        const result = await projects.delete({ id, version: expectedVersion });
+        checkVersionedWrite(result);
+        return {
+          message: `Project sheet #${project.commercial_sheet} deleted successfully`,
+        };
       });
-      checkVersionedWrite(result);
-      return {
-        message: `Project sheet #${project.sheet} deleted successfully`,
-      };
     } catch (error) {
       this.handleDBExceptions(error);
     }
   }
 
+  private parseFolioIdentifier(value: string) {
+    const match = /^([1-9]\d*)(?:-([1-9]\d*))?$/.exec(value);
+    if (!match) return null;
+    const sheet = Number(match[1]);
+    const additional_number =
+      match[2] === undefined ? undefined : Number(match[2]);
+    if (
+      !Number.isSafeInteger(sheet) ||
+      sheet > 2147483647 ||
+      (additional_number !== undefined &&
+        (!Number.isSafeInteger(additional_number) ||
+          additional_number > 2147483647))
+    )
+      return null;
+    return { sheet, additional_number };
+  }
+
   private validateDetailsAmounts(details: CreateProjectDetailDto[]) {
-    const itemNumbers = new Set<number>();
+    const itemNumbers = new Set<string>();
+    let cost = 0;
+    if (!details.some((d) => !d.heading))
+      throw new BadRequestException('Missing monetary details');
     for (const item of details) {
-      if (itemNumbers.has(item.item_number)) {
+      if (itemNumbers.has(String(item.item_number))) {
         throw new BadRequestException(
           `Duplicate detail item #${item.item_number}`,
         );
       }
-      itemNumbers.add(item.item_number);
+      itemNumbers.add(String(item.item_number));
+      if (
+        item.heading
+          ? item.quantity !== 0 || item.unit_price !== 0 || item.total !== 0
+          : item.quantity < 0.01
+      )
+        throw new BadRequestException(
+          'Invalid detail item quantity or heading',
+        );
+      cost += item.total;
       // Convert to hundredths before multiplying. Reject extra decimals instead of rounding them.
       const hundredths = Math.round(item.quantity * 100);
       if (hundredths / 100 !== item.quantity) {
@@ -268,6 +659,7 @@ export class ProjectsService {
         );
       }
     }
+    return cost;
   }
 
   private validateProjectTotals(
@@ -275,9 +667,16 @@ export class ProjectsService {
     generalExpenses: number,
     utilities: number,
     totalNet: number,
+    markup?: number | null,
   ) {
+    if (
+      markup != null &&
+      (BigInt(totalCost) * BigInt(markup) + 5000n) / 10000n !==
+        BigInt(generalExpenses + utilities)
+    )
+      throw new BadRequestException('Project total_net markup does not match');
     const breakdownSum = totalCost + generalExpenses + utilities;
-    if (breakdownSum > 0 && breakdownSum !== totalNet) {
+    if (breakdownSum !== totalNet || breakdownSum > 2147483647) {
       throw new BadRequestException(
         `Project total_net (${totalNet}) must equal total_cost + general_expenses + utilities (${breakdownSum})`,
       );
@@ -291,7 +690,7 @@ export class ProjectsService {
 
       if (driverError?.code === '23505') {
         throw new ConflictException(
-          'A project with that sheet number already exists',
+          'A project with that folio identifier already exists',
         );
       }
 
@@ -302,7 +701,7 @@ export class ProjectsService {
       }
     }
 
-    this.logger.error(error);
+    this.logger.error('Project database operation failed');
     throw new InternalServerErrorException(
       'Unexpected error, check server logs',
     );

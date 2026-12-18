@@ -1,3 +1,4 @@
+import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import {
   BadRequestException,
   ConflictException,
@@ -78,56 +79,81 @@ export class InvoicesService {
       toDateOnlyString(new Date(Date.parse(issue_date) + 30 * 86400000));
     this.validateDates(issue_date, resolvedDueDate, credit_note_date);
 
-    const project = await this.projectsService.findOneSimple(project_id);
-
-    if (
-      project.payment_modality === PaymentModality.SINGLE_PAYMENT &&
-      installment_number > 1
-    ) {
-      throw new BadRequestException(
-        'Projects with SINGLE_PAYMENT modality only allow installment_number = 1',
-      );
-    }
-
-    if (status !== InvoiceStatus.CANCELLED) {
-      const existingInstallment = await this.invoiceRepository.findOne({
-        where: {
-          project: { id: project_id },
-          installment_number,
-          status: Not(InvoiceStatus.CANCELLED),
-        },
-      });
-
-      if (existingInstallment) {
-        throw new ConflictException(
-          `Active invoice for installment #${installment_number} already exists on this project`,
-        );
-      }
-    }
-
-    const resolvedPaidAt =
-      status === InvoiceStatus.PAID
-        ? (paid_at ?? getChileTodayString())
-        : undefined;
-
     try {
-      const invoice = this.invoiceRepository.create({
-        ...invoiceData,
-        installment_number,
-        status,
-        issue_date,
-        due_date: resolvedDueDate,
-        paid_at: resolvedPaidAt,
-        credit_note_number,
-        credit_note_date,
-        project,
-      });
+      return await this.invoiceRepository.manager.transaction(
+        async (manager) => {
+          const invoices = manager.getRepository(Invoice);
+          const project = await this.lockOpenProject(project_id, manager);
 
-      await this.invoiceRepository.save(invoice);
-      return invoice;
+          if (
+            project.payment_modality === PaymentModality.SINGLE_PAYMENT &&
+            installment_number > 1
+          ) {
+            throw new BadRequestException(
+              'Projects with SINGLE_PAYMENT modality only allow installment_number = 1',
+            );
+          }
+
+          if (
+            project.payment_modality === PaymentModality.DOWN_PAYMENT &&
+            installment_number > 2
+          )
+            throw new BadRequestException(
+              'DOWN_PAYMENT only allows advance and balance',
+            );
+          if (status !== InvoiceStatus.CANCELLED) {
+            const existingInstallment = await invoices.findOne({
+              where: {
+                project: { id: project_id },
+                installment_number,
+                status: Not(InvoiceStatus.CANCELLED),
+              },
+            });
+
+            if (existingInstallment) {
+              throw new ConflictException(
+                `Active invoice for installment #${installment_number} already exists on this project`,
+              );
+            }
+          }
+
+          const resolvedPaidAt =
+            status === InvoiceStatus.PAID
+              ? (paid_at ?? getChileTodayString())
+              : undefined;
+
+          const invoice = invoices.create({
+            ...invoiceData,
+            installment_number,
+            status,
+            issue_date,
+            due_date: resolvedDueDate,
+            paid_at: resolvedPaidAt,
+            credit_note_number,
+            credit_note_date,
+            project,
+          });
+
+          await invoices.save(invoice);
+          return invoice;
+        },
+      );
     } catch (error) {
       this.handleDBExceptions(error);
     }
+  }
+
+  private async lockOpenProject(id: string, manager: EntityManager) {
+    const project = await this.projectsService.findOneSimple(
+      id,
+      manager.getRepository(Project),
+      true,
+    );
+    if (project.status === ProjectStatus.PAID)
+      throw new BadRequestException(
+        'Reopen paid project before changing invoices',
+      );
+    return project;
   }
 
   async findAll(query: FindInvoicesDto): Promise<PaginatedResponse<Invoice>> {
@@ -274,12 +300,15 @@ export class InvoicesService {
         : currentInvoice.credit_note_reason,
     );
 
-    const targetProject = project_id
-      ? await this.projectsService.findOneSimple(
-          project_id,
-          manager.getRepository(Project),
-        )
-      : currentInvoice.project;
+    const targetId = project_id ?? currentInvoice.project.id;
+    let targetProject = currentInvoice.project;
+    // A consistent lock order also covers moving an invoice between two projects.
+    for (const key of [
+      ...new Set([currentInvoice.project.id, targetId]),
+    ].sort()) {
+      const locked = await this.lockOpenProject(key, manager);
+      if (key === targetId) targetProject = locked;
+    }
 
     if (
       targetProject.payment_modality === PaymentModality.SINGLE_PAYMENT &&
@@ -289,6 +318,17 @@ export class InvoicesService {
         'Projects with SINGLE_PAYMENT modality only allow installment_number = 1',
       );
     }
+
+    // Keep historical third installments editable, but do not assign new invoices to one.
+    if (
+      targetProject.payment_modality === PaymentModality.DOWN_PAYMENT &&
+      nextInstallment > 2 &&
+      (nextInstallment !== currentInvoice.installment_number ||
+        targetProject.id !== currentInvoice.project.id)
+    )
+      throw new BadRequestException(
+        'DOWN_PAYMENT only allows advance and balance',
+      );
 
     if (
       nextStatus !== InvoiceStatus.CANCELLED &&
@@ -431,7 +471,7 @@ export class InvoicesService {
       }
     }
 
-    this.logger.error(error);
+    this.logger.error('Invoice database operation failed');
     throw new InternalServerErrorException(
       'Unexpected error, check server logs',
     );

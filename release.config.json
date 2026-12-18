@@ -1,0 +1,11 @@
+{
+  "previousVersion": "0.2.1",
+  "previousInstaller": {
+    "filename": "contractor-erp-0.2.1-x64.exe",
+    "sha256": "6d59b5ff66484b4d4a28066d7b7f542d585f05e4a54031f93e0631be891275cf"
+  },
+  "legacyInstaller": {
+    "filename": "contractor-erp-0.2.0-x64.exe",
+    "sha256": "0a008932b5f798aed9924e5aaddaeefdf1d6efc254780c275e460eecf6324b65"
+  }
+}

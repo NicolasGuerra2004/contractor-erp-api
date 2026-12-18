@@ -3,11 +3,17 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN SCARF_ANALYTICS=false npm ci --no-audit
 
 COPY nest-cli.json tsconfig.json tsconfig.build.json ./
 COPY src/ ./src/
 RUN npm run build
+
+# Copy only installed modules. Keep npm logs and caches out of every runtime layer.
+FROM node:22-alpine AS production-dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN SCARF_ANALYTICS=false npm ci --omit=dev --no-audit
 
 FROM node:22-alpine AS runner
 
@@ -17,7 +23,7 @@ ENV NODE_ENV=production
 ENV PORT=8080
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=production-dependencies /app/node_modules ./node_modules
 
 COPY --from=builder /app/dist ./dist
 

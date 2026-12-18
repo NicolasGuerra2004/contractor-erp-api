@@ -1,3 +1,4 @@
+import { notifications } from './notifications';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, IsNull, Not, Repository } from 'typeorm';
@@ -76,12 +77,18 @@ export class ReportsService {
     const paidTotal = activeInvoices
       .filter((inv) => inv.status === InvoiceStatus.PAID)
       .reduce((acc, inv) => acc + inv.total_amount, 0);
+    const acceptedAdjustment = project.active_closure_adjustment;
+    const pendingToInvoiceNet = acceptedAdjustment
+      ? 0
+      : Math.max(0, project.total_net - invoicedNet);
 
     return {
       project: {
         id: project.id,
         version: project.version,
         sheet: project.sheet,
+        commercial_sheet: project.commercial_sheet,
+        additional_number: project.additional_number,
         title: project.title,
         status: project.status,
         client: {
@@ -99,16 +106,17 @@ export class ReportsService {
       profitability: {
         quoted_net: project.total_net,
         expected_utilities: project.utilities,
-        margin_after_materials:
-          project.total_net - actualMaterialsNet - project.general_expenses,
+        margin_after_materials: project.total_net - actualMaterialsNet,
       },
       billing: {
         invoiced_net: invoicedNet,
         invoiced_total: invoicedTotal,
         paid_total: paidTotal,
         pending_collection: invoicedTotal - paidTotal,
-        pending_to_invoice_net: Math.max(0, project.total_net - invoicedNet),
+        pending_to_invoice_net: pendingToInvoiceNet,
         over_budget_net: Math.max(0, invoicedNet - project.total_net),
+        accepted_adjustment: acceptedAdjustment,
+        administrative_balance: acceptedAdjustment ? 0 : pendingToInvoiceNet,
       },
     };
   }
@@ -147,6 +155,8 @@ export class ReportsService {
         id: project.id,
         version: project.version,
         sheet: project.sheet,
+        commercial_sheet: project.commercial_sheet,
+        additional_number: project.additional_number,
         title: project.title,
         status: project.status,
         total_net: project.total_net,
@@ -173,6 +183,10 @@ export class ReportsService {
       },
       projects: projectBreakdown,
     };
+  }
+
+  notifications(accounts = false, detailed = false) {
+    return notifications(this.projectRepository, accounts, detailed);
   }
 
   async getCollectionsSummary() {
@@ -206,7 +220,10 @@ export class ReportsService {
           id: invoice.project.id,
           version: invoice.project.version,
           sheet: invoice.project.sheet,
+          commercial_sheet: invoice.project.commercial_sheet,
+          additional_number: invoice.project.additional_number,
           title: invoice.project.title,
+          payment_modality: invoice.project.payment_modality,
         },
         client: {
           id: invoice.project.client.id,
@@ -240,12 +257,41 @@ export class ReportsService {
     const today = getChileTodayString();
     const [projectCounts, { issued, tax }, payments, debts, pending] =
       await Promise.all([
-        this.projectRepository
-          .createQueryBuilder('project')
-          .select('project.status', 'status')
-          .addSelect('COUNT(*)', 'count')
-          .groupBy('project.status')
-          .getRawMany<{ status: ProjectStatus; count: string }>(),
+        // Aggregate installments first so each budget contributes exactly once.
+        this.projectRepository.query(
+          `
+          WITH issued AS (
+            SELECT project_id, sum(total_amount) AS billed
+            FROM invoices WHERE sii_number IS NOT NULL AND status <> 'CANCELLED'
+            GROUP BY project_id
+          ), work AS (
+            SELECT p.status,p.total_net,
+              date_trunc('month', p.created_at AT TIME ZONE 'America/Santiago') = $1::date AS registered,
+              i.project_id IS NULL AS unbilled,
+              greatest(0, round(p.total_net * 1.19) - coalesce(i.billed,0)) AS remaining
+            FROM projects p LEFT JOIN issued i ON i.project_id=p.id
+          )
+          SELECT status,count(*)::int AS count, sum(total_net)::float8 AS net,
+            count(*) FILTER (WHERE registered)::int AS registered_count,
+            coalesce(sum(total_net) FILTER (WHERE registered),0)::float8 AS registered_net,
+            count(*) FILTER (WHERE unbilled)::int AS unbilled_count,
+            count(*) FILTER (WHERE remaining>0)::int AS remaining_count,
+            sum(remaining)::float8 AS remaining_total
+          FROM work GROUP BY status
+        `,
+          [period + '-01'],
+        ) as Promise<
+          {
+            status: ProjectStatus;
+            count: number;
+            net: number;
+            registered_count: number;
+            registered_net: number;
+            unbilled_count: number;
+            remaining_count: number;
+            remaining_total: number;
+          }[]
+        >,
         this.getMonthlyFigures(period),
         this.invoiceRepository.find({
           select: amountFields,
@@ -256,8 +302,8 @@ export class ReportsService {
           },
         }),
         this.debtRepository.find({
-          select: { amount: true, is_paid: true },
-          where: { period },
+          select: { period: true, amount: true, is_paid: true, due_date: true },
+          where: [{ period }, { is_paid: false }],
         }),
         this.invoiceRepository.find({
           select: { ...amountFields, due_date: true },
@@ -269,8 +315,27 @@ export class ReportsService {
       [ProjectStatus.PENDING]: 0,
       [ProjectStatus.COMPLETED]: 0,
       [ProjectStatus.CANCELLED]: 0,
+      [ProjectStatus.PAID]: 0,
     };
-    for (const row of projectCounts) projects[row.status] = Number(row.count);
+    const budgets = {
+      registered_count: 0,
+      registered_net: 0,
+      pending_net: 0,
+      unbilled_count: 0,
+      remaining_count: 0,
+      remaining_total: 0,
+    };
+    for (const row of projectCounts) {
+      projects[row.status] = row.count;
+      budgets.registered_count += row.registered_count;
+      budgets.registered_net += row.registered_net;
+      if (row.status === ProjectStatus.PENDING) budgets.pending_net = row.net;
+      if (row.status === ProjectStatus.COMPLETED) {
+        budgets.unbilled_count = row.unbilled_count;
+        budgets.remaining_count = row.remaining_count;
+        budgets.remaining_total = row.remaining_total;
+      }
+    }
 
     const paid = sumAmounts(payments);
     const expenses = {
@@ -279,7 +344,20 @@ export class ReportsService {
       pending_count: 0,
       pending_amount: 0,
     };
+    const outstanding = {
+      count: 0,
+      amount: 0,
+      overdue_count: 0,
+      today_count: 0,
+    };
     for (const debt of debts) {
+      if (!debt.is_paid) {
+        outstanding.count++;
+        outstanding.amount += debt.amount;
+        if (debt.due_date < today) outstanding.overdue_count++;
+        if (debt.due_date === today) outstanding.today_count++;
+      }
+      if (debt.period !== period) continue;
       if (debt.is_paid) {
         expenses.paid_count++;
         expenses.paid_amount += debt.amount;
@@ -292,6 +370,8 @@ export class ReportsService {
     return {
       period,
       projects,
+      budgets,
+      outstanding,
       billing: {
         issued_net: issued.net,
         issued_total: issued.total,

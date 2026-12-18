@@ -15,7 +15,7 @@ describe('ReportsService', () => {
   const invoiceRepository = { find: jest.fn() };
   const purchaseDocumentRepository = { find: jest.fn() };
   const debtRepository = { find: jest.fn() };
-  const projectRepository = { createQueryBuilder: jest.fn() };
+  const projectRepository = { query: jest.fn() };
   const projectsService = { findOne: jest.fn() };
 
   afterEach(() => {
@@ -40,6 +40,19 @@ describe('ReportsService', () => {
     }).compile();
 
     service = module.get(ReportsService);
+  });
+
+  it('deducts actual materials only once from quoted revenue', async () => {
+    projectsService.findOne.mockResolvedValue({
+      client: {},
+      total_net: 120,
+      total_cost: 100,
+      general_expenses: 15,
+      utilities: 5,
+      materials: [{ net_amount: 40 }],
+    });
+    const summary = await service.getProjectFinancialSummary('1');
+    expect(summary.profitability.margin_after_materials).toBe(80);
   });
 
   it('subtracts period credit notes and only counts invoice documents for IVA credit', async () => {
@@ -172,15 +185,24 @@ describe('ReportsService', () => {
 
   it('combines monthly billing, payments, purchases, expenses and current collections', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2025-03-01T02:30:00Z'));
-    projectRepository.createQueryBuilder.mockReturnValue({
-      select: jest.fn().mockReturnThis(),
-      addSelect: jest.fn().mockReturnThis(),
-      groupBy: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue([
-        { status: 'PENDING', count: '2' },
-        { status: 'COMPLETED', count: '1' },
-      ]),
-    });
+    projectRepository.query.mockResolvedValue([
+      {
+        status: 'PENDING',
+        count: 2,
+        net: 300,
+        registered_count: 1,
+        registered_net: 200,
+      },
+      {
+        status: 'COMPLETED',
+        count: 1,
+        registered_count: 1,
+        registered_net: 100,
+        unbilled_count: 1,
+        remaining_count: 1,
+        remaining_total: 119,
+      },
+    ]);
     const invoice = { net_amount: 200, iva_amount: 38, total_amount: 238 };
     const cancelled = {
       net_amount: 50,
@@ -207,14 +229,24 @@ describe('ReportsService', () => {
       },
     ]);
     debtRepository.find.mockResolvedValue([
-      { is_paid: true, amount: 75 },
-      { is_paid: false, amount: 42 },
+      { period: '2025-02', is_paid: true, amount: 75 },
+      { period: '2025-02', is_paid: false, amount: 42, due_date: '2025-02-28' },
+      { period: '2025-01', is_paid: false, amount: 12, due_date: '2025-01-28' },
     ]);
 
     const dashboard = await service.getMonthlyDashboard('2025-02');
     expect(dashboard).toMatchObject({
       period: '2025-02',
-      projects: { PENDING: 2, COMPLETED: 1, CANCELLED: 0 },
+      projects: { PENDING: 2, COMPLETED: 1, CANCELLED: 0, PAID: 0 },
+      budgets: {
+        registered_count: 2,
+        registered_net: 300,
+        pending_net: 300,
+        unbilled_count: 1,
+        remaining_count: 1,
+        remaining_total: 119,
+      },
+      outstanding: { count: 2, amount: 54, today_count: 1, overdue_count: 1 },
       billing: {
         issued_net: 200,
         issued_total: 238,
@@ -245,7 +277,9 @@ describe('ReportsService', () => {
       },
     });
     expect(debtRepository.find).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { period: '2025-02' } }),
+      expect.objectContaining({
+        where: [{ period: '2025-02' }, { is_paid: false }],
+      }),
     );
     expect(invoiceRepository.find).toHaveBeenCalledWith(
       expect.objectContaining({

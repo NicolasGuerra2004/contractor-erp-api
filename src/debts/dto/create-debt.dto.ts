@@ -10,9 +10,14 @@ import {
   MaxLength,
   ValidateIf,
 } from 'class-validator';
+import { Recurrence } from '../entities/debt.entity';
 import { ServiceType } from '../enums/service-type.enum';
 
 export class CreateDebtDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsEnum(Recurrence)
+  recurrence?: Recurrence;
+
   @IsEnum(ServiceType)
   service_type: ServiceType;
 

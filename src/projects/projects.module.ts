@@ -1,3 +1,6 @@
+import { StorageModule } from '../files/storage.module';
+import { ProjectOrder } from './entities/project-order.entity';
+import { ProjectClosureAdjustment } from './entities/project-closure-adjustment.entity';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
@@ -9,8 +12,14 @@ import { ProjectsService } from './projects.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Project, ProjectDetail]),
+    TypeOrmModule.forFeature([
+      Project,
+      ProjectDetail,
+      ProjectOrder,
+      ProjectClosureAdjustment,
+    ]),
     ClientsModule,
+    StorageModule,
     AuthModule,
   ],
   controllers: [ProjectsController],

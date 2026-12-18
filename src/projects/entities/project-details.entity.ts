@@ -17,8 +17,11 @@ export class ProjectDetail {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column('int')
-  item_number: number;
+  @Column('varchar', { length: 50 })
+  item_number: string | number;
+
+  @Column('int', { default: 0 }) position: number;
+  @Column('boolean', { default: false }) heading: boolean;
 
   @Column('text')
   description: string;

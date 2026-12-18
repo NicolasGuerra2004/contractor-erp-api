@@ -46,6 +46,11 @@ export class ProjectsController {
     return this.projectsService.findAll(query);
   }
 
+  @Get('contacts/:clientId')
+  contacts(@Param('clientId', ParseUUIDPipe) clientId: string) {
+    return this.projectsService.contacts(clientId);
+  }
+
   @Get(':term')
   @ApiOperation({ summary: 'Get a project by identifier or sheet number' })
   findOne(@Param('term') term: string) {

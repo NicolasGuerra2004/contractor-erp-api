@@ -1,5 +1,6 @@
 export enum ProjectStatus {
-  PENDING = 'PENDING',       
-  COMPLETED = 'COMPLETED',   
-  CANCELLED = 'CANCELLED',   
+  PENDING = 'PENDING',
+  COMPLETED = 'COMPLETED',
+  PAID = 'PAID',
+  CANCELLED = 'CANCELLED',
 }

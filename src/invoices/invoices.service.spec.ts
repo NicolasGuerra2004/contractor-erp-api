@@ -166,6 +166,7 @@ describe('InvoicesService', () => {
   });
 
   it('clears the stored payment date when a paid invoice returns to pending', async () => {
+    projectsService.findOneSimple.mockResolvedValue(existing.project);
     invoiceRepository.findOne.mockResolvedValue(existing);
     await service.update(id, {
       expected_version: 1,

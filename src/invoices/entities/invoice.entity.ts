@@ -51,6 +51,9 @@ export class Invoice {
   @Column('varchar', { length: 50, nullable: true })
   purchase_order_number?: string;
 
+  @Column('varchar', { nullable: true, length: 150 }) payment_method?: string;
+  @Column('varchar', { nullable: true, length: 1000 }) reference_text?: string;
+
   @Column('int', { default: 1 })
   installment_number: number;
 

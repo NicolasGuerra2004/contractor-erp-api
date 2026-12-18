@@ -199,7 +199,7 @@ describe('Financial record versions (e2e)', () => {
     });
 
   // Hold the parent only in this test connection. Both HTTP requests must reach
-  // the conditional write before either can win, even on a slow test runner.
+  // the project lock or conditional write before either can win, even on a slow test runner.
   async function race(
     table: 'invoices' | 'projects' | 'purchase_documents',
     id: string,
@@ -221,9 +221,8 @@ describe('Financial record versions (e2e)', () => {
           `
           SELECT count(*)::int AS waiting FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock'
-            AND (query LIKE $1 OR query LIKE $2)
+            AND cardinality(pg_blocking_pids(pid)) > 0
         `,
-          [`UPDATE "${table}"%`, `DELETE FROM "${table}"%`],
         );
         waiting = row.waiting;
         if (waiting < 2) await delay(10);
@@ -541,11 +540,10 @@ describe('Financial record versions (e2e)', () => {
         [field]: [{ description: 'Next' }],
       });
       if (field === 'details') {
-        const cleared = await patch(path, {
+        await patch(path, {
           expected_version: 3,
           details: [],
-        }).expect(200);
-        expect(cleared.body).toMatchObject({ version: 4, details: [] });
+        }).expect(400);
       }
     },
     10000,
@@ -570,7 +568,7 @@ describe('Financial record versions (e2e)', () => {
       const upload = (version?: number) =>
         post('files/' + folder + '/' + id)
           .query({ expected_version: version })
-          .attach('file', Buffer.from('%PDF-1.7'), 'sample.pdf');
+          .attach('file', Buffer.from('%PDF-1.7\n%%EOF'), 'sample.pdf');
       await upload().expect(400);
       const { body } = await upload(1).expect(201);
       try {

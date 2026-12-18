@@ -1,3 +1,7 @@
+import { ConflictException } from '@nestjs/common';
+import { ProjectOrder } from '../projects/entities/project-order.entity';
+import { OrderDto } from '../projects/dto/order.dto';
+import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import {
   BadRequestException,
   Injectable,
@@ -23,6 +27,8 @@ import { fileNamer } from './helpers/file-namer.helper';
 export class FilesService {
   constructor(
     private readonly storage: DocumentStorage,
+    @InjectRepository(ProjectOrder)
+    private readonly orders: Repository<ProjectOrder>,
     @InjectRepository(Project)
     private readonly projectRepository: Repository<Project>,
     @InjectRepository(Invoice)
@@ -33,12 +39,47 @@ export class FilesService {
     private readonly debtRepository: Repository<Debt>,
   ) {}
 
+  async attachOrder(id: string, data: OrderDto, file: Express.Multer.File) {
+    if (
+      !file ||
+      file.mimetype !== 'application/pdf' ||
+      !this.hasValidMagicBytes(file.buffer, file.mimetype)
+    )
+      throw new BadRequestException('Order PDF required');
+    const number = data.number.trim();
+    if (!(await this.projectRepository.existsBy({ id })))
+      throw new NotFoundException('Project not found');
+    if (await this.orders.existsBy({ project: { id }, number }))
+      throw new ConflictException('Duplicate order');
+    const name = fileNamer(file.mimetype);
+    const folder = FileFolder.ORDERS;
+    const pdf_path = '/api/v1/files/orders/' + name;
+    await this.storage.put(folder, name, file.buffer, file.mimetype);
+    try {
+      return await this.orders.save(
+        this.orders.create({
+          number,
+          date: data.date,
+          project: { id },
+          pdf_path,
+        }),
+      );
+    } catch (error) {
+      await this.storage.discardRejected?.(folder, name);
+      if ((error as { code?: string }).code === '23505')
+        throw new ConflictException('Duplicate order');
+      throw error;
+    }
+  }
+
   async attachDocument(
     folder: FileFolder,
     entityId: string,
     file: Express.Multer.File,
     versionInput: unknown,
   ) {
+    if (folder === FileFolder.ORDERS)
+      throw new BadRequestException('Order metadata required');
     if (!file) {
       throw new BadRequestException('Make sure that the file is uploaded');
     }
@@ -107,6 +148,24 @@ export class FilesService {
     if (!record)
       throw new NotFoundException(`${entity} with id "${id}" not found`);
     checkVersion(record.version, expected);
+    if (folder === FileFolder.INVOICES && !url.endsWith('.pdf')) {
+      // An image must never replace a PDF concurrently with financial closure.
+      const write = () =>
+        this.invoiceRepository.manager.transaction(async (manager) => {
+          const invoice = await manager.findOneOrFail(Invoice, {
+            where: { id },
+            relations: { project: true },
+          });
+          const owner = await manager.findOneOrFail(Project, {
+            where: { id: invoice.project.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (owner.status === ProjectStatus.PAID)
+            throw new BadRequestException('Paid project requires PDF');
+          return manager.update(Invoice, condition, { pdf_path: url, version });
+        });
+      return { entity, version, write };
+    }
     const write = () =>
       purchase
         ? this.purchaseDocumentRepository.update(condition, {
@@ -119,6 +178,8 @@ export class FilesService {
 
   private hasReference(folder: FileFolder, url: string) {
     switch (folder) {
+      case FileFolder.ORDERS:
+        return this.orders.existsBy({ pdf_path: url });
       case FileFolder.PROJECTS:
         return this.projectRepository.existsBy({ pdf_path: url });
       case FileFolder.INVOICES:
@@ -157,10 +218,8 @@ export class FilesService {
 
     if (mimeType === 'application/pdf') {
       return (
-        buffer[0] === 0x25 &&
-        buffer[1] === 0x50 &&
-        buffer[2] === 0x44 &&
-        buffer[3] === 0x46
+        buffer.subarray(0, 5).toString('ascii') === '%PDF-' &&
+        buffer.subarray(-2048).includes('%%EOF')
       );
     }
 

@@ -72,6 +72,15 @@ describe('Final business rules (e2e)', () => {
     title: 'Obra',
     date: '2024-02-29',
     total_net: 100,
+    details: [
+      {
+        item_number: 1,
+        description: 'Work',
+        quantity: 1,
+        unit_price: 100,
+        total: 100,
+      },
+    ],
   });
   const project = async () =>
     (await create('projects', projectData())).id as string;
@@ -119,6 +128,288 @@ describe('Final business rules (e2e)', () => {
       if (server.isInitialized) await server.destroy();
     }
   }, 15000);
+
+  it('separates registered budgets, outstanding work and issued amounts across installments', async () => {
+    const ids: string[] = [];
+    try {
+      for (const status of [
+        'PENDING',
+        'COMPLETED',
+        'COMPLETED',
+        'COMPLETED',
+        'PAID',
+        'CANCELLED',
+      ]) {
+        const [row] = await db.query(
+          `INSERT INTO projects(client_id,sheet,date,title,status,total_cost,total_net,created_at)
+          VALUES ($1,$2,'2024-02-01','Budget',$3,100,100,'2024-03-01 02:30:00+00') RETURNING id`,
+          [clientId, sheet++, status],
+        );
+        ids.push(row.id);
+      }
+      const issue = async (
+        idx: number,
+        n: number,
+        sii: number | null,
+        status: string,
+        net: number,
+        vat: number,
+      ) => {
+        await db.query(
+          `INSERT INTO invoices(project_id,installment_number,sii_number,issue_date,due_date,status,paid_at,net_amount,iva_amount,total_amount,credit_note_number,credit_note_date)
+        VALUES ($1,$2,$3,'2024-02-02','2024-03-02',$4, $5, $6,$7,$8,$9,$10)`,
+          [
+            ids[idx],
+            n,
+            sii,
+            status,
+            status === 'PAID' ? '2024-02-03' : null,
+            net,
+            vat,
+            net + vat,
+            status === 'CANCELLED' ? 501 : null,
+            status === 'CANCELLED' ? '2024-02-04' : null,
+          ],
+        );
+      };
+      await issue(1, 1, null, 'PENDING', 100, 19);
+      await issue(1, 2, 701, 'CANCELLED', 100, 19);
+      await issue(2, 1, 702, 'PAID', 40, 8);
+      await issue(3, 1, 703, 'PENDING', 60, 11);
+      await issue(3, 2, 704, 'PENDING', 40, 8);
+      await issue(4, 1, 705, 'PAID', 100, 19);
+      expect(await dashboard('2024-02')).toMatchObject({
+        budgets: {
+          registered_count: 6,
+          registered_net: 600,
+          pending_net: 100,
+          unbilled_count: 1,
+          remaining_count: 2,
+          remaining_total: 190,
+        },
+        projects: { PENDING: 1, COMPLETED: 3, PAID: 1, CANCELLED: 1 },
+        billing: { issued_total: 286, paid_total: 167 },
+        collections: { pending_count: 2, total_receivable: 119 },
+      });
+      await issue(3, 3, 706, 'PENDING', 10, 2);
+      expect((await dashboard('2024-03')).budgets).toMatchObject({
+        registered_count: 0,
+        registered_net: 0,
+        remaining_total: 190,
+      });
+      await db.query(
+        "UPDATE projects SET status='COMPLETED', total_net=200,total_cost=200 WHERE id=$1",
+        [ids[0]],
+      );
+      expect((await dashboard('2024-02')).budgets).toMatchObject({
+        registered_net: 700,
+        pending_net: 0,
+        unbilled_count: 2,
+        remaining_total: 428,
+      });
+    } finally {
+      await db.query('DELETE FROM invoices WHERE project_id=ANY($1::uuid[])', [
+        ids,
+      ]);
+      await db.query('DELETE FROM projects WHERE id=ANY($1::uuid[])', [ids]);
+    }
+  });
+
+  it('keeps forecasts separate from invoices and collections through edits and rounding', async () => {
+    const id = (await create('projects', projectData())).id;
+    const read = async () => (await get('projects/' + id).expect(200)).body;
+    try {
+      expect(await read()).toMatchObject({
+        payment_modality: 'SINGLE_PAYMENT',
+        payment_plan: [{ amount: 119, expected_date: null }],
+        invoices: [],
+        progress: { issued: 0, paid: 0 },
+      });
+      for (const payment_plan of [
+        [],
+        [{ amount: 118 }],
+        [{ amount: 119, expected_date: '2026-02-30' }],
+        [{ amount: 119.5 }],
+        [{ amount: 118 }, { amount: 1 }],
+        null,
+      ])
+        await patch('projects/' + id, {
+          expected_version: 1,
+          payment_plan,
+        }).expect(400);
+      const advance = [
+        { amount: 36, expected_date: '2026-02-28' },
+        { amount: 83, expected_date: null },
+      ];
+      await patch('projects/' + id, {
+        expected_version: 1,
+        payment_modality: 'DOWN_PAYMENT',
+        payment_plan: advance,
+      }).expect(200);
+      expect(await read()).toMatchObject({
+        payment_modality: 'DOWN_PAYMENT',
+        payment_plan: advance,
+        version: 2,
+        invoices: [],
+      });
+      await post('invoices', {
+        project_id: id,
+        installment_number: 3,
+        issue_date: '2026-02-01',
+        ...amounts,
+      }).expect(400);
+      await patch('projects/' + id, {
+        expected_version: 2,
+        payment_modality: 'INSTALLMENTS',
+      }).expect(200);
+      expect(
+        (await read()).payment_plan.map((p: { amount: number }) => p.amount),
+      ).toEqual([40, 40, 39]);
+      await patch('projects/' + id, {
+        expected_version: 3,
+        payment_plan: [
+          { amount: 30 },
+          { amount: 40 },
+          { amount: 49, expected_date: '2026-05-20' },
+        ],
+      }).expect(200);
+      await patch('projects/' + id, {
+        expected_version: 4,
+        title: 'Ajuste',
+      }).expect(200);
+      expect(await read()).toMatchObject({
+        payment_modality: 'INSTALLMENTS',
+        payment_plan: [
+          { amount: 30 },
+          { amount: 40 },
+          { amount: 49, expected_date: '2026-05-20' },
+        ],
+        invoices: [],
+        progress: { issued: 0, paid: 0 },
+      });
+      await db.query(
+        "UPDATE projects SET payment_plan=NULL,payment_modality='DOWN_PAYMENT' WHERE id=$1",
+        [id],
+      );
+      await db.query(
+        "INSERT INTO invoices(project_id,installment_number,issue_date,due_date,net_amount,iva_amount,total_amount) VALUES ($1,3,'2025-02-01','2025-03-01',10,2,12)",
+        [id],
+      );
+      const prior = await read();
+      await patch('projects/' + id, {
+        expected_version: 5,
+        title: 'Histórico',
+      }).expect(200);
+      await patch('projects/' + id, {
+        expected_version: 6,
+        payment_plan: advance,
+      }).expect(400);
+      expect(await read()).toMatchObject({
+        payment_plan: null,
+        invoices: prior.invoices,
+      });
+    } finally {
+      await db.query('DELETE FROM invoices WHERE project_id=$1', [id]);
+      await db.query('DELETE FROM projects WHERE id=$1', [id]);
+    }
+  });
+
+  it('alerts once per missing monthly account, tracks both kinds of deadlines and counts actual debts once', async () => {
+    const today = getChileTodayString();
+    const period = today.slice(0, 7);
+    const onDay = (delta: number) =>
+      new Date(Date.parse(today) + delta * 86400000).toISOString().slice(0, 10);
+    const previous = new Date(Date.parse(period + '-01') - 86400000)
+      .toISOString()
+      .slice(0, 7);
+    const provider = 'Prueba mensual';
+    const alerts = async () =>
+      (await get('reports/notifications?accounts=1').expect(200)).body.filter(
+        (a: { account: unknown }) => a.account,
+      );
+    const current = { ...debt, provider, period, due_date: today };
+    try {
+      await post('debts', { ...current, recurrence: 'OTHER' }).expect(400);
+      const old = await create('debts', {
+        ...current,
+        period: previous,
+        is_paid: true,
+      });
+      await create('debts', {
+        ...current,
+        period: previous,
+        recurrence: 'ONE_TIME',
+        provider: 'Unica',
+        is_paid: true,
+      });
+      const once = await create('debts', {
+        ...current,
+        recurrence: 'ONE_TIME',
+        due_date: onDay(-1),
+      });
+      expect(await alerts()).toMatchObject([
+        { id: once.id, kind: 'account_overdue' },
+        { id: old.id, kind: 'account_missing' },
+      ]);
+      await patch('debts/' + old.id, { recurrence: 'ONE_TIME' }).expect(200);
+      expect(await alerts()).toMatchObject([
+        { id: once.id, kind: 'account_overdue' },
+      ]);
+      await patch('debts/' + old.id, { recurrence: 'MONTHLY' }).expect(200);
+      const monthly = await create('debts', {
+        ...current,
+        provider: ' PRUEBA  MENSUAL ',
+      });
+      await post('debts', current).expect(409);
+      await patch('debts/' + once.id, { recurrence: 'MONTHLY' }).expect(409);
+      const soon = await create('debts', {
+        ...current,
+        recurrence: 'ONE_TIME',
+        due_date: onDay(7),
+      });
+      const later = await create('debts', {
+        ...current,
+        recurrence: 'ONE_TIME',
+        due_date: onDay(8),
+      });
+      expect(await alerts()).toMatchObject([
+        { id: once.id, kind: 'account_overdue' },
+        { id: monthly.id, kind: 'account_today' },
+        { id: soon.id, kind: 'account_soon' },
+      ]);
+      expect(await dashboard(period)).toMatchObject({
+        outstanding: {
+          count: 4,
+          amount: 4800,
+          today_count: 1,
+          overdue_count: 1,
+        },
+        debts: { pending_count: 4, pending_amount: 4800 },
+      });
+      await patch('debts/' + once.id, { is_paid: true }).expect(200);
+      expect((await alerts()).map((a: { id: string }) => a.id)).toEqual([
+        monthly.id,
+        soon.id,
+      ]);
+      expect((await dashboard(period)).outstanding).toMatchObject({
+        count: 3,
+        amount: 3600,
+        overdue_count: 0,
+      });
+      await patch('debts/' + once.id, { is_paid: false }).expect(200);
+      expect((await alerts()).map((a: { id: string }) => a.id)).toEqual([
+        once.id,
+        monthly.id,
+        soon.id,
+      ]);
+      expect(later.recurrence).toBe('ONE_TIME');
+    } finally {
+      await db.query(
+        'DELETE FROM debts WHERE lower(provider)=lower($1) OR provider=$2',
+        [provider, 'Unica'],
+      );
+    }
+  });
 
   // Allow both application checks to finish before either SQL write can proceed.
   async function simultaneous(
@@ -386,9 +677,10 @@ describe('Final business rules (e2e)', () => {
       collections: { overdue_count: 1 },
     });
     expect(await tax()).toMatchObject({ invoices_count: 1, iva_debit: 19 });
-    expect((await get('reports/collections')).body.items[0].invoice_id).toBe(
-      draft.id,
-    );
+    expect((await get('reports/collections')).body.items[0]).toMatchObject({
+      invoice_id: draft.id,
+      project: { payment_modality: 'SINGLE_PAYMENT' },
+    });
     expect((await get('invoices/overdue')).body[0]).toMatchObject({
       id: draft.id,
       is_draft: false,
@@ -501,11 +793,14 @@ describe('Final business rules (e2e)', () => {
     };
     const created = await create('projects', {
       ...projectData(),
+      total_net: 15,
       details: [line],
     });
     const edit = (fields: object) =>
       patch('projects/' + created.id, {
         expected_version: 1,
+        total_cost: (fields as { total?: number }).total ?? 15,
+        total_net: (fields as { total?: number }).total ?? 15,
         details: [{ ...line, ...fields }],
       });
     await edit({ total: 14 }).expect(400);
@@ -527,6 +822,7 @@ describe('Final business rules (e2e)', () => {
     }).expect(200);
     await create('projects', {
       ...projectData(),
+      total_net: 100000000,
       details: [
         { ...line, quantity: 99999999.99, unit_price: 1, total: 100000000 },
       ],
@@ -654,7 +950,7 @@ describe('Final business rules (e2e)', () => {
                   })
                 ).id
               : (await create('debts', { ...debt, period: '2025-12' })).id;
-      const pdf = Buffer.from('%PDF-1.7');
+      const pdf = Buffer.from('%PDF-1.7\n%%EOF');
       const upload = await api
         .post(prefix + 'files/' + folder + '/' + id)
         .set('Authorization', auth)
@@ -725,5 +1021,387 @@ describe('Final business rules (e2e)', () => {
       })
       .expect(201);
     auth = 'Bearer ' + login.body.token;
+  });
+
+  it('022 completes 4855 with an additional, a paid invoice missing its PDF and $1 outstanding', async () => {
+    const input = {
+      ...projectData(),
+      sheet: 4855,
+      total_net: 243600,
+      details: [
+        { ...projectData().details[0], unit_price: 243600, total: 243600 },
+      ],
+    };
+    const row = await create('projects', input);
+    await create('projects', {
+      ...input,
+      additional_number: 1,
+      parent_project_id: row.id,
+    });
+    await db.query(
+      "UPDATE projects SET pdf_path='/api/v1/files/projects/synthetic.pdf' WHERE id=$1",
+      [row.id],
+    );
+    await create('invoices', {
+      project_id: row.id,
+      sii_number: 123123,
+      issue_date: '2026-11-12',
+      paid_at: '2026-11-13',
+      status: 'PAID',
+      net_amount: 243600,
+      iva_amount: 46283,
+      total_amount: 289883,
+    });
+    const path = 'projects/' + row.id;
+    const current = (await get(path).expect(200)).body;
+    expect(current.progress).toMatchObject({
+      difference: 1,
+      missing: 1,
+      paid: 289883,
+    });
+    for (const value of [null, 'true', false, true]) {
+      await patch(path, {
+        status: 'COMPLETED',
+        expected_version: current.version,
+        work_completed_confirmation: value,
+      }).expect(400);
+    }
+    const result = await patch(path, {
+      status: 'COMPLETED',
+      expected_version: current.version,
+    });
+    expect(result.body).toMatchObject({
+      status: 'COMPLETED',
+      version: current.version + 1,
+    });
+    await patch(path, {
+      status: 'PENDING',
+      expected_version: current.version,
+    }).expect(409);
+    const close = {
+      status: 'PAID',
+      work_completed_confirmation: true,
+      expected_version: 2,
+      adjustment_confirmation: { amount: 1, reason: 'Redondeo' },
+    };
+    await patch(path, close).expect(400);
+    const upload = await api
+      .post(prefix + 'files/invoices/' + current.invoices[0].id)
+      .set('Authorization', auth)
+      .query({ expected_version: 1 })
+      .attach('file', Buffer.from('%PDF-1.7\n%%EOF'), 'invoice.pdf')
+      .expect(201);
+    try {
+      await patch(path, {
+        ...close,
+        work_completed_confirmation: undefined,
+      }).expect(400);
+      await patch(path, {
+        ...close,
+        adjustment_confirmation: { amount: -1, reason: 'Error' },
+      }).expect(400);
+      await patch(path, {
+        ...close,
+        adjustment_confirmation: { amount: 1, reason: '   ' },
+      }).expect(400);
+      const alerts = async () =>
+        (await get('reports/notifications?details=1').expect(200)).body.filter(
+          (a: { id: string }) => a.id === row.id,
+        );
+      expect(await alerts()).toContainEqual(
+        expect.objectContaining({ kind: 'adjustable', amount: 1 }),
+      );
+      const attempts = await Promise.all([
+        patch(path, close),
+        patch(path, close),
+      ]);
+      expect(attempts.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const closed = attempts.find((r) => r.status === 200)!.body;
+      expect(await alerts()).toEqual([]);
+      expect(closed.progress).toMatchObject({
+        paid: 289883,
+        pending_payment: 0,
+        pending_invoice: 0,
+      });
+      const edited = (
+        await patch(path, { title: 'Revisión', expected_version: 3 }).expect(
+          200,
+        )
+      ).body;
+      expect(edited.active_closure_adjustment).toMatchObject({
+        difference: 1,
+        active: true,
+      });
+      expect(
+        (await get('reports/notifications').expect(200)).body.some(
+          (a: { id: string }) => a.id === row.id,
+        ),
+      ).toBe(false);
+      const reopened = (
+        await patch(path, { status: 'COMPLETED', expected_version: 4 }).expect(
+          200,
+        )
+      ).body;
+      expect(reopened.active_closure_adjustment).toBeNull();
+      expect(reopened.closure_adjustments).toMatchObject([
+        { active: false, difference: 1 },
+      ]);
+      await patch('invoices/' + current.invoices[0].id, {
+        expected_version: 2,
+        status: 'PENDING',
+        paid_at: null,
+      }).expect(200);
+      await patch(path, { ...close, expected_version: 5 }).expect(400);
+    } finally {
+      await unlink(
+        join(
+          process.cwd(),
+          'static',
+          'uploads',
+          'invoices',
+          upload.body.file_name,
+        ),
+      );
+    }
+    const empty = await project();
+    await patch('projects/' + empty, {
+      status: 'COMPLETED',
+      expected_version: 1,
+    }).expect(200);
+  });
+
+  it.each([0, 1, -1, 500, -500, 1000, -1000, 1001, -1001])(
+    '022 checks a signed difference of %i at closure',
+    async (difference) => {
+      const [row] = await db.query(
+        "INSERT INTO projects(client_id,sheet,date,title,status,total_cost,total_net) VALUES ($1,$2,'2026-01-01','Prueba','COMPLETED',10000,10000) RETURNING id",
+        [clientId, sheet++],
+      );
+      const invoice = await create('invoices', {
+        project_id: row.id,
+        sii_number: 900000 + sheet,
+        issue_date: '2026-01-01',
+        status: 'PAID',
+        paid_at: '2026-01-02',
+        net_amount: 10000,
+        iva_amount: 1900 - difference,
+        total_amount: 11900 - difference,
+      });
+      const upload = await api
+        .post(prefix + 'files/invoices/' + invoice.id)
+        .set('Authorization', auth)
+        .query({ expected_version: 1 })
+        .attach('file', Buffer.from('%PDF-1.7\n%%EOF'), 'invoice.pdf')
+        .expect(201);
+      try {
+        const path = 'projects/' + row.id;
+        const close = {
+          expected_version: 1,
+          status: 'PAID',
+          work_completed_confirmation: true,
+        };
+        if (difference) await patch(path, close).expect(400);
+        if (Math.abs(difference) > 1000) {
+          await patch(path, {
+            ...close,
+            adjustment_confirmation: {
+              amount: Math.sign(difference) * 1000,
+              reason: 'Fuera de rango',
+            },
+          }).expect(400);
+          return;
+        }
+        const payload = {
+          ...close,
+          adjustment_confirmation: difference
+            ? { amount: difference, reason: 'Redondeo' }
+            : undefined,
+        };
+        const result = await patch(path, payload).expect(200);
+        expect(result.body.progress.paid).toBe(11900 - difference);
+        expect(result.body.active_closure_adjustment?.difference ?? 0).toBe(
+          difference,
+        );
+      } finally {
+        await unlink(
+          join(
+            process.cwd(),
+            'static',
+            'uploads',
+            'invoices',
+            upload.body.file_name,
+          ),
+        );
+      }
+    },
+  );
+
+  it('022 serializes additional folios and isolates their finances', async () => {
+    const input = { ...projectData(), sheet: 4454 };
+    const root = await create('projects', input);
+    const extra = {
+      ...input,
+      additional_number: 1,
+      parent_project_id: root.id,
+    };
+    const results = await Promise.all([
+      post('projects', extra),
+      post('projects', extra),
+    ]);
+    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
+    const child = (await get('projects/4454-1').expect(200)).body;
+    expect(child.parent_project.id).toBe(root.id);
+    await post('projects', { ...extra, sheet: 4455 }).expect(400);
+    await post('projects', {
+      ...extra,
+      additional_number: 2,
+      parent_project_id: child.id,
+    }).expect(400);
+    await create('projects', { ...extra, additional_number: 2 });
+    await patch('projects/' + child.id, {
+      expected_version: 1,
+      client_id: randomUUID(),
+    }).expect(400);
+    await patch('projects/' + child.id, {
+      expected_version: 1,
+      status: 'COMPLETED',
+    }).expect(200);
+    await create('invoices', {
+      project_id: child.id,
+      issue_date: '2026-01-01',
+      sii_number: 445401,
+      ...amounts,
+    });
+    const original = (await get('projects/4454').expect(200)).body;
+    expect(original).toMatchObject({
+      version: 1,
+      status: 'PENDING',
+      invoices: [],
+      progress: { invoiced: 0 },
+    });
+    expect(original.related_projects).toHaveLength(2);
+    expect((await get('projects?search=4454')).body.meta.total).toBe(3);
+    expect(
+      (await get('projects?search=4454-1')).body.data.map(
+        (p: { commercial_sheet: string }) => p.commercial_sheet,
+      ),
+    ).toEqual(['4454-1']);
+    await api
+      .delete(prefix + 'projects/' + root.id)
+      .set('Authorization', auth)
+      .query({ expected_version: 1 })
+      .expect(400);
+  });
+
+  it('022 filters, counts and paginates commercial numbers before slicing', async () => {
+    const input = {
+      ...projectData(),
+      sheet: 9999,
+      title: 'Tabla022',
+      date: '2026-12-01',
+    };
+    const root = await create('projects', input);
+    for (const additional_number of [10, 2])
+      await create('projects', {
+        ...input,
+        status: 'COMPLETED',
+        additional_number,
+        parent_project_id: root.id,
+      });
+    await create('projects', { ...input, sheet: 9998 });
+    await create('invoices', {
+      ...amounts,
+      project_id: root.id,
+      issue_date: input.date,
+      sii_number: 999901,
+    });
+    const url = 'projects?search=Tabla022&month=12&year=2026&limit=2';
+    const first = (await get(url + '&order=DESC').expect(200)).body;
+    expect(first).toMatchObject({
+      meta: { total: 4 },
+      counts: { PENDING: 2, COMPLETED: 2 },
+      data: [
+        {
+          commercial_sheet: '9999',
+          billing: { gross: 119, invoiced: 119, paid: 0, numbers: [999901] },
+        },
+        { commercial_sheet: '9999-2' },
+      ],
+    });
+    expect(
+      (await get(url + '&order=DESC&offset=2')).body.data[0].commercial_sheet,
+    ).toBe('9999-10');
+    expect((await get(url + '&order=ASC&status=PENDING')).body).toMatchObject({
+      meta: { total: 2 },
+      counts: { COMPLETED: 2 },
+      data: [{ sheet: 9998 }, { sheet: 9999 }],
+    });
+    expect(
+      (await get(url.replace('month=12', 'month=11') + '&order=DESC')).body.meta
+        .total,
+    ).toBe(0);
+  });
+
+  it('022 alerts use Chilean dates, drafts, upcoming and undated installments', async () => {
+    const day = (d: number) =>
+      new Date(Date.parse(getChileTodayString()) + d * 86400000)
+        .toISOString()
+        .slice(0, 10);
+    const row = await create('projects', {
+      ...projectData(),
+      status: 'COMPLETED',
+      payment_modality: 'INSTALLMENTS',
+      payment_plan: [
+        { amount: 40, expected_date: day(-1) },
+        { amount: 40, expected_date: day(7) },
+        { amount: 39, expected_date: null },
+      ],
+    });
+    const alerts = async () =>
+      (await get('reports/notifications?details=1').expect(200)).body.filter(
+        (a: { id: string }) => a.id === row.id,
+      );
+    const draft = await create('invoices', {
+      project_id: row.id,
+      issue_date: day(-4),
+      due_date: day(-1),
+      net_amount: 34,
+      iva_amount: 6,
+      total_amount: 40,
+    });
+    expect(await alerts()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'plan_overdue',
+          days: -1,
+          invoice_id: draft.id,
+          amount: 40,
+        }),
+        expect.objectContaining({ kind: 'plan_soon', days: 7, installment: 2 }),
+        expect.objectContaining({
+          kind: 'plan_undated',
+          days: null,
+          installment: 3,
+        }),
+        expect.objectContaining({ kind: 'missing_order' }),
+      ]),
+    );
+    await patch('invoices/' + draft.id, {
+      sii_number: 908871,
+      expected_version: 1,
+    }).expect(200);
+    const kinds = (await alerts()).map((a: { kind: string }) => a.kind);
+    expect(kinds.sort((a: string, b: string) => a.localeCompare(b))).toEqual([
+      'missing_order',
+      'missing_pdf',
+      'overdue',
+      'partial',
+      'plan_soon',
+      'plan_undated',
+    ]);
   });
 });

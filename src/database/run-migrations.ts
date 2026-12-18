@@ -1,4 +1,5 @@
 // Standalone Cloud Run Job. Do not bootstrap Nest, seed an admin or access B2 here.
+import { applyReleaseMigration } from './release-schema';
 import db from '../config/typeorm.config';
 
 async function runMigrations() {
@@ -11,9 +12,10 @@ async function runMigrations() {
     if (!process.env[name]) throw new Error('Missing ' + name);
   }
 
+  db.setOptions({ installExtensions: false });
   await db.initialize();
   try {
-    const applied = await db.runMigrations({ transaction: 'all' });
+    const applied = await applyReleaseMigration(db);
     console.log(
       'Applied migrations:',
       applied.map(({ name }) => name),

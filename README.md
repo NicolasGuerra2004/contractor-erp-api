@@ -113,6 +113,27 @@ Para compilar la aplicación:
 npm run build
 ```
 
+### Migración y smoke local 0.2.2
+
+La migración 0.2.2 agrega el historial de ajustes de cierre y los identificadores de folios adicionales. Su reversión se rechaza mientras exista algún ajuste o folio adicional, para evitar pérdida de datos.
+
+El smoke crea una base y un rol aleatorios en PostgreSQL local, aplica y verifica las migraciones, y usa almacenamiento local. Requiere que `.env` apunte a `localhost`, `127.0.0.1` o `::1` y que el usuario de PostgreSQL pueda crear bases y roles:
+
+```powershell
+npm run build
+node test/smoke-local.cjs
+```
+
+Para probar también las protecciones de respaldo y reversión segura:
+
+```powershell
+$env:ERP_RESTORE_TEST = '1'
+node test/smoke-local.cjs
+Remove-Item Env:ERP_RESTORE_TEST
+```
+
+No ejecutes estas pruebas con una conexión de producción.
+
 ## Docker y producción
 
 Construye la imagen desde la raíz del backend con `docker build --platform linux/amd64 -t contractor-erp-api .`. La imagen ejecuta NestJS como usuario sin privilegios y escucha en `0.0.0.0` con el puerto de `PORT` (8080 por defecto en Docker).

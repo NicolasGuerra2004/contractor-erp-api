@@ -30,6 +30,9 @@ export class CreateInvoiceDto {
   @MaxLength(50)
   purchase_order_number?: string;
 
+  @IsOptional() @IsString() @MaxLength(150) payment_method?: string;
+  @IsOptional() @IsString() @MaxLength(1000) reference_text?: string;
+
   @ValidateIf((_, value) => value !== undefined)
   @IsInt()
   @Min(1)
@@ -53,14 +56,17 @@ export class CreateInvoiceDto {
 
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   net_amount: number;
 
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   iva_amount: number;
 
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   total_amount: number;
 
   @IsOptional()

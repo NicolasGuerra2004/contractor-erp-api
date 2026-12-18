@@ -1,9 +1,15 @@
 import { config } from 'dotenv';
 import { join } from 'path';
 import { DataSource } from 'typeorm';
+import { localOnly } from './environment-guard';
 import { postgresSsl } from './postgres-ssl';
 
-if (process.env.NODE_ENV !== 'production') config({ quiet: true });
+if (
+  !localOnly() &&
+  process.env.NODE_ENV !== 'production' &&
+  process.env.ERP_RESTORE_TEST !== '1'
+)
+  config({ quiet: true });
 
 export default new DataSource({
   type: 'postgres',

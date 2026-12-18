@@ -7,6 +7,7 @@ import { AuthModule } from './auth/auth.module';
 import { ClientsModule } from './clients/clients.module';
 import { CommonModule } from './common/common.module';
 import { envValidationSchema } from './config/env.validation';
+import { localOnly } from './config/environment-guard';
 import { postgresSsl } from './config/postgres-ssl';
 import { DebtsModule } from './debts/debts.module';
 import { FilesModule } from './files/files.module';
@@ -19,7 +20,10 @@ import { ReportsModule } from './reports/reports.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      ignoreEnvFile: process.env.NODE_ENV === 'production',
+      ignoreEnvFile:
+        localOnly() ||
+        process.env.NODE_ENV === 'production' ||
+        process.env.ERP_RESTORE_TEST === '1',
       validationSchema: envValidationSchema,
     }),
     ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),

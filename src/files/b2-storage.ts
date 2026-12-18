@@ -1,6 +1,8 @@
+import { localOnly } from '../config/environment-guard';
 import {
   GetBucketAclCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -72,6 +74,26 @@ export class B2DocumentStorage
     }
   }
 
+  async hasFile(folder: FileFolder, name: string) {
+    try {
+      const result = await this.client.send(
+        new HeadObjectCommand({
+          Bucket: this.bucket,
+          Key: folder + '/' + name,
+        }),
+        { abortSignal: AbortSignal.timeout(4000) },
+      );
+      return (result.ContentLength ?? 0) > 0;
+    } catch (error) {
+      if (
+        error instanceof S3ServiceException &&
+        error.$metadata.httpStatusCode === 404
+      )
+        return false;
+      throw new ServiceUnavailableException('Document storage unavailable');
+    }
+  }
+
   async open(folder: FileFolder, name: string) {
     try {
       const { Body } = await this.client.send(
@@ -118,7 +140,7 @@ export class B2DocumentStorage
 }
 
 export function createDocumentStorage(env: NodeJS.ProcessEnv = process.env) {
-  if (env.NODE_ENV !== 'production') return new LocalDocumentStorage();
+  if (localOnly(env) || env.NODE_ENV !== 'production') return new LocalDocumentStorage();
   const {
     B2_BUCKET: bucket,
     B2_REGION: region,

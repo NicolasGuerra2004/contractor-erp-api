@@ -1,5 +1,9 @@
+import { Transform } from 'class-transformer';
 import {
   IsEnum,
+  IsBoolean,
+  Matches,
+  MaxLength,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -11,17 +15,26 @@ import {
 import { UnitType } from '../enums/projects-unity.enum';
 
 export class CreateProjectDetailDto {
-  @IsInt()
-  @Min(1)
-  @Max(2147483647)
-  item_number: number;
+  @Transform(({ value }) =>
+    typeof value === 'number' && Number.isInteger(value)
+      ? String(value)
+      : value,
+  )
+  @Matches(/^[1-9]\d*(?:\.\d+)*$/)
+  @MaxLength(50)
+  item_number: string | number;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsBoolean()
+  heading?: boolean;
 
   @IsString()
   @IsNotEmpty()
+  @Matches(/\S/)
   description: string;
 
   @IsNumber()
-  @Min(0.01)
+  @Min(0)
   @Max(99999999.99)
   quantity: number;
 

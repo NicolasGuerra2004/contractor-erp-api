@@ -250,7 +250,7 @@ describe('Contractor ERP API (e2e)', () => {
       await api
         .post(prefix + '/files/' + path)
         .set('Authorization', auth)
-        .attach('file', Buffer.from('%PDF-1.7'), 'test.pdf')
+        .attach('file', Buffer.from('%PDF-1.7\n%%EOF'), 'test.pdf')
         .expect(400);
     },
   );
@@ -370,7 +370,7 @@ describe('Contractor ERP API (e2e)', () => {
     expect((await dashboard('2025-03')).body.billing.paid_net).toBe(0);
     const { body: attachment } = await post('files/invoices/' + invoice.id)
       .query({ expected_version: updated.version })
-      .attach('file', Buffer.from('%PDF-1.7'), {
+      .attach('file', Buffer.from('%PDF-1.7\n%%EOF'), {
         filename: 'invoice.txt',
         contentType: 'application/pdf',
       })
