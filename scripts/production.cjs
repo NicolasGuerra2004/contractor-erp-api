@@ -1,5 +1,5 @@
-// migrate conserva el bloqueo. activate habilita solo el nuevo login.
-// No se transfieren secretos a argumentos, archivos de configuración ni logs.
+// Migration retains the write lock. Activation enables only the new login.
+// Keep credentials out of command arguments, configuration output and logs.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,144 +8,45 @@ const { createHash } = require('node:crypto');
 const { Client } = require('pg');
 const { parse } = require('dotenv');
 
-const { prior, previous, current } = require('../dist/database/release-schema');
-const historicalTables = [
-  'clients',
-  'users',
-  'projects',
-  'project_details',
-  'invoices',
-  'debts',
-  'materials',
-  'purchase_documents',
-  'project_orders',
-];
-const tables = [...historicalTables, 'project_closure_adjustments'];
-const versions = [
-  { version: '0.2.0', migrations: prior, tables: historicalTables },
-  { version: '0.2.1', migrations: previous, tables: historicalTables },
-  { version: '0.2.2', migrations: current, tables },
-];
-
-function snapshotSQL(version, full) {
-  const schema = versions.find((item) => item.version === version);
-  assert.ok(schema, 'Unknown schema version');
-  const selected = full ? [...schema.tables, 'migrations'] : schema.tables;
-  const parts = selected.map((t) => {
-    const omit =
-      t === 'projects'
-        ? version === '0.2.0'
-          ? "-'payment_plan'-'additional_number'-'parent_project_id'"
-          : version === '0.2.1'
-            ? "-'additional_number'-'parent_project_id'"
-            : ''
-        : t === 'debts' && version === '0.2.0'
-          ? "-'recurrence'"
-          : '';
-    const hash = (expr) =>
-      'encode(sha256(convert_to(' + expr + ",'UTF8')),'hex')";
-    const rows = hash('(to_jsonb(r)' + omit + ')::text');
-    return (
-      "'" +
-      t +
-      "',(SELECT json_build_array(count(*)," +
-      hash('coalesce(string_agg(' + rows + " ,'' ORDER BY id),'')") +
-      ') FROM public.' +
-      t +
-      ' r)'
-    );
-  });
-  return 'SELECT json_build_object(' + parts.join(',') + ') AS snapshot';
+const {
+  sourceVersion,
+  targetVersion,
+  checkReleaseFiles,
+  applyReleaseMigration,
+} = require('../dist/database/release-schema');
+const {
+  tables,
+  versions,
+  snapshotSQL,
+  dumpSQL,
+  historicSQL,
+  previousSQL,
+  inspect,
+  verify,
+} = require('./release-data.cjs');
+const {
+  assertExclusive,
+  checkPrivileges,
+  checkOutgoing,
+} = require('./release-access.cjs');
+const { archive, referencesSQL } = require('./document-archive.cjs');
+const config = require('../release.config.json');
+// Package versions advance even when the database catalog stays unchanged.
+const apiVersion = require('../package.json').version;
+const previousApi = config.previousApiVersion ?? config.previousVersion;
+const originSchema =
+  previousApi === sourceVersion ? sourceVersion : targetVersion;
+const frontendOnly = apiVersion !== config.targetVersion;
+if (frontendOnly) assert.equal(previousApi, apiVersion);
+if (config.targetVersion === targetVersion || previousApi === sourceVersion) {
+  assert.equal(previousApi, sourceVersion);
+  assert.equal(apiVersion, targetVersion);
+  assert.equal(config.targetVersion, targetVersion);
 }
-const dumpSQL = snapshotSQL('0.2.2', true);
-const historicSQL = snapshotSQL('0.2.1', false);
-const previousSQL = snapshotSQL('0.2.1', true);
 async function hashFile(file) {
   const h = createHash('sha256');
   for await (const b of fs.createReadStream(file)) h.update(b);
   return h.digest('hex');
-}
-
-async function inspect(db, expected) {
-  const names = (
-    await db.query('SELECT name FROM public.migrations ORDER BY id')
-  ).map((r) => r.name);
-  const schema = versions.find(
-    (item) => JSON.stringify(item.migrations) === JSON.stringify(names),
-  );
-  assert.ok(schema, 'Unexpected migration ledger');
-  if (expected !== undefined) assert.equal(schema.version, expected);
-  const [state] =
-    await db.query(`SELECT to_regclass('public.project_orders') IS NOT NULL AS orders,
-    to_regclass('public.project_closure_adjustments') IS NOT NULL AS adjustments_table,
-    EXISTS(SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='projects'
-      AND column_name='payment_plan' AND data_type='jsonb' AND is_nullable='YES') AS plan,
-    EXISTS(SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='projects'
-      AND column_name='additional_number' AND data_type='integer' AND is_nullable='NO'
-      AND column_default LIKE '%0%') AS additional_number,
-    EXISTS(SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='debts'
-      AND column_name='recurrence' AND data_type='character varying' AND is_nullable='NO'
-      AND column_default LIKE '%MONTHLY%') AS recurrence,
-    EXISTS(SELECT FROM pg_constraint WHERE conrelid='public.debts'::regclass
-      AND conname='chk_debt_recurrence' AND convalidated) AS checked,
-    (SELECT pg_get_expr(indpred,indrelid) FROM pg_index
-      WHERE indexrelid='public.uq_debt_monthly_service'::regclass AND indisunique AND indisvalid) AS predicate,
-    to_regclass('public.uq_projects_sheet_additional') IS NOT NULL AS folio_index,
-    to_regclass('public.uq_project_active_closure_adjustment') IS NOT NULL AS adjustment_index`);
-  assert.ok(state.orders && state.predicate);
-  for (const v of [
-    [state.plan, schema.version !== '0.2.0'],
-    [state.recurrence, schema.version !== '0.2.0'],
-    [state.checked, schema.version !== '0.2.0'],
-    [/recurrence.*MONTHLY/.test(state.predicate), schema.version !== '0.2.0'],
-    [state.adjustments_table, schema.version === '0.2.2'],
-    [state.additional_number, schema.version === '0.2.2'],
-    [state.folio_index, schema.version === '0.2.2'],
-    [state.adjustment_index, schema.version === '0.2.2'],
-  ])
-    assert.equal(v[0], v[1]);
-  console.log('Migraciones verificadas', schema.version, names.at(-1));
-  return schema.version;
-}
-
-async function checkPrivileges(db, version, role = 'erp_api') {
-  const [state] =
-    await db.query(`SELECT current_user AS role,has_schema_privilege('public','CREATE') AS ddl,
-    has_table_privilege('public.project_orders','INSERT') AS ins,
-    has_table_privilege('public.project_orders','DELETE,UPDATE,TRUNCATE,TRIGGER,REFERENCES') AS extra,
-    CASE WHEN to_regclass('public.project_closure_adjustments') IS NULL THEN false
-      ELSE has_table_privilege('public.project_closure_adjustments','SELECT,INSERT,UPDATE') END AS adjustment_access,
-    CASE WHEN to_regclass('public.project_closure_adjustments') IS NULL THEN false
-      ELSE has_table_privilege('public.project_closure_adjustments','DELETE,TRUNCATE,TRIGGER,REFERENCES') END AS adjustment_extra`);
-  assert.equal(state.role, role);
-  assert.equal(state.ddl, false);
-  assert.equal(state.ins, true);
-  assert.equal(state.extra, false);
-  assert.equal(state.adjustment_access, version === '0.2.2');
-  assert.equal(state.adjustment_extra, false);
-  const schema = versions.find((item) => item.version === version);
-  for (const t of schema.tables)
-    await db.query('SELECT * FROM public.' + t + ' LIMIT 0');
-  const columns = [
-    ['projects', 'payment_plan'],
-    ['debts', 'recurrence'],
-    ...(version === '0.2.2' ? [['projects', 'additional_number']] : []),
-  ].filter(
-    ([, column]) => version !== '0.2.0' || column === 'additional_number',
-  );
-  for (const [table, column] of columns) {
-    for (const op of ['SELECT', 'INSERT', 'UPDATE']) {
-      const [p] =
-        await db.query(`SELECT has_table_privilege('public.${table}','${op}') AS inherited
-      ${version !== '0.2.0' || column === 'additional_number' ? ",has_column_privilege('public." + table + "','" + column + "','" + op + "') AS usable" : ''}`);
-      assert.ok(p.inherited);
-      if (version !== '0.2.0' || column === 'additional_number')
-        assert.ok(p.usable);
-    }
-  }
-  console.log(
-    'Permisos de tablas existentes verificados. Sin concesiones nuevas.',
-  );
 }
 
 function docker(args, options = {}) {
@@ -154,15 +55,23 @@ function docker(args, options = {}) {
     timeout: 900000,
     ...options,
   });
-  if (result.status !== 0) throw Error('Docker');
+  if (result.status !== 0) throw Error('Docker ' + args[0] + ' failed');
   return result.stdout?.toString().trim();
 }
 
-async function backup(db, env, version, file, local = false) {
+async function backup(
+  db,
+  env,
+  version,
+  file,
+  local = undefined,
+  documents = undefined,
+) {
   await inspect(db, version);
   assert.match(file, /\.dump$/i);
   assert.ok(!fs.existsSync(file + '.json'));
   const query = snapshotSQL(version, true);
+  await db.query("SET TIME ZONE 'UTC'");
   const [{ snapshot }] = await db.query(query);
   const [{ snapshot: historic }] = await db.query(historicSQL);
   const [{ major }] = await db.query(
@@ -173,14 +82,21 @@ async function backup(db, env, version, file, local = false) {
   const handle = fs.openSync(file, 'wx', 0o600);
   try {
     if (local) {
-      assert.match(env.DB_NAME, /^erp_smoke_[a-f0-9]+$/);
+      assert.match(local, /^[a-f0-9]{64}$/);
+      assert.match(env.DB_NAME, /^erp_(?:smoke|trial)_[a-f0-9]+$/);
+      assert.equal(env.DB_HOST, '127.0.0.1');
+      assert.equal(docker(['inspect', '--format', '{{.Id}}', local]), local);
+      assert.equal(
+        docker(['port', local, '5432/tcp']),
+        '127.0.0.1:' + env.DB_PORT,
+      );
       docker(
         [
           'exec',
-          'contractor-erp-api-db-1',
+          local,
           'sh',
           '-ec',
-          'exec pg_dump -U "$POSTGRES_USER" -Fc ' + env.DB_NAME,
+          'exec pg_dump -U postgres -Fc ' + env.DB_NAME,
         ],
         { stdio: ['ignore', handle, 'pipe'] },
       );
@@ -199,6 +115,7 @@ async function backup(db, env, version, file, local = false) {
       docker(
         [
           'run',
+          '--pull=never',
           '--rm',
           '-i',
           '--entrypoint',
@@ -214,9 +131,10 @@ async function backup(db, env, version, file, local = false) {
   } finally {
     fs.closeSync(handle);
   }
+  const sha256 = await hashFile(file);
   const input = fs.openSync(file, 'r');
   try {
-    // Cluster sin red, sin puertos, sin volumen de producción y con base temporal en RAM.
+    // Restore in RAM without a network, published ports or production mounts.
     const restore = `
       export PGDATA=/tmp/check PGHOST=/tmp PGDATABASE=postgres PGTZ=UTC LC_ALL=C
       initdb --no-locale -E UTF8 -A trust >/dev/null
@@ -228,7 +146,7 @@ async function backup(db, env, version, file, local = false) {
       [
         'run',
         '--rm',
-        ...(local ? ['--pull=never'] : []),
+        '--pull=never',
         '--network',
         'none',
         '--user',
@@ -248,11 +166,12 @@ async function backup(db, env, version, file, local = false) {
   } finally {
     fs.closeSync(input);
   }
-  const sha256 = await hashFile(file);
+  assert.equal(await hashFile(file), sha256);
   fs.writeFileSync(
     file + '.json',
     JSON.stringify({
       sha256,
+      documents,
       historic,
       snapshot,
       major,
@@ -264,17 +183,14 @@ async function backup(db, env, version, file, local = false) {
   console.log('Respaldo restaurado y comprobado por tabla. PostgreSQL', major);
 }
 
-async function checkDocuments(db, env) {
-  const refs =
-    await db.query(`SELECT 'projects' folder,pdf_path url FROM projects WHERE pdf_path IS NOT NULL
-    UNION ALL SELECT 'invoices',pdf_path FROM invoices WHERE pdf_path IS NOT NULL
-    UNION ALL SELECT 'purchases',receipt_path FROM purchase_documents WHERE receipt_path IS NOT NULL
-    UNION ALL SELECT 'debts',receipt_path FROM debts WHERE receipt_path IS NOT NULL
-    UNION ALL SELECT 'orders',pdf_path FROM project_orders`);
-  const storage = require('../dist/files/b2-storage').createDocumentStorage({
-    ...env,
-    NODE_ENV: 'production',
-  });
+async function checkDocuments(db, env, mockStorage) {
+  const refs = await db.query(referencesSQL);
+  const storage =
+    mockStorage ??
+    require('../dist/files/b2-storage').createDocumentStorage({
+      ...env,
+      NODE_ENV: 'production',
+    });
   const objects = new Set();
   try {
     await storage.onModuleInit();
@@ -343,28 +259,12 @@ async function checkedDump(file, version) {
   return data;
 }
 
-async function verify(db, before) {
-  await inspect(db, '0.2.2');
-  if (before.version === '0.2.2') {
-    // A backend-only change on the same schema must preserve even recent additions.
-    assert.deepEqual((await db.query(dumpSQL))[0].snapshot, before.snapshot);
-    return;
-  }
-  assert.deepEqual((await db.query(historicSQL))[0].snapshot, before.historic);
-  const [changes] =
-    await db.query(`SELECT EXISTS(SELECT FROM public.projects WHERE additional_number <> 0 OR parent_project_id IS NOT NULL)
-    OR EXISTS(SELECT FROM public.project_closure_adjustments) AS used`);
-  assert.equal(changes.used, false);
-  console.log(
-    'Datos históricos intactos; valores nuevos conservan los valores iniciales.',
-  );
-}
-
 // Use the same transaction for the final comparison, TypeORM down and ledger check.
 async function rollback(source, file, rescue) {
   const { MigrationExecutor } = require('typeorm');
-  const before = await checkedDump(file, '0.2.1');
-  const after = await checkedDump(rescue, '0.2.2');
+  assert.equal(originSchema, sourceVersion, 'No schema transition to reverse');
+  const before = await checkedDump(file, sourceVersion);
+  const after = await checkedDump(rescue, targetVersion);
   const runner = source.createQueryRunner();
   await runner.connect();
   try {
@@ -376,13 +276,16 @@ async function rollback(source, file, rescue) {
         [...tables, 'migrations'].map((t) => 'public.' + t).join(',') +
         ' IN ACCESS EXCLUSIVE MODE',
     );
-    await inspect(runner, '0.2.2');
+    await inspect(runner, targetVersion);
+    await verify(runner, before);
     assert.deepEqual((await runner.query(dumpSQL))[0].snapshot, after.snapshot);
-    await new MigrationExecutor(source, runner).undoLastMigration();
-    await inspect(runner, '0.2.1');
+    const executor = new MigrationExecutor(source, runner);
+    await executor.undoLastMigration();
+    await executor.undoLastMigration();
+    await inspect(runner, sourceVersion);
     assert.deepEqual(
-      (await runner.query(previousSQL))[0].snapshot,
-      before.snapshot,
+      (await runner.query(historicSQL))[0].snapshot,
+      before.historic,
     );
     await runner.commitTransaction();
   } catch (err) {
@@ -420,7 +323,8 @@ function releaseLogin(version) {
   assert.match(version, /^\d{1,8}\.\d{1,8}\.\d{1,8}$/);
   return 'erp_api_v' + version.replaceAll('.', '_');
 }
-const targetLogin = releaseLogin(require('../package.json').version);
+const targetLogin = releaseLogin(apiVersion);
+const sourceLogin = releaseLogin(previousApi);
 const loginPattern = /^erp_api_v\d{1,8}_\d{1,8}_\d{1,8}$/;
 
 function grantWriter(login) {
@@ -479,19 +383,6 @@ async function prepareLogin(db, login, password) {
   }
 }
 
-async function assertExclusive(db, login) {
-  // PostgreSQL 16 grants the role creator ADMIN without INHERIT or SET.
-  const [state] = await db.query(
-    `SELECT NOT EXISTS (
-    SELECT FROM pg_roles r WHERE r.rolcanlogin AND r.rolname <> $1
-    AND NOT r.rolsuper AND (r.rolname='erp_api' OR
-      pg_has_role(r.oid,'erp_api','USAGE') OR pg_has_role(r.oid,'erp_api','SET'))
-  ) AS exclusive`,
-    [login],
-  );
-  assert.equal(state.exclusive, true);
-}
-
 async function retireWriter(db, role) {
   if (role !== 'erp_api') assert.match(role, loginPattern);
   const blocked = await suspendWriter(db, role);
@@ -499,6 +390,7 @@ async function retireWriter(db, role) {
     await db.query('REVOKE erp_api FROM ' + role);
   }
   await assertRetired(db, role);
+  await assertExclusive(db, 'erp_api');
   return blocked;
 }
 
@@ -508,7 +400,12 @@ async function checkReader(db, login = targetLogin) {
     SELECT rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
       AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
       AND has_column_privilege(r.oid,'public.users','id','SELECT')
-      AND NOT has_column_privilege(r.oid,'public.users','password','SELECT')
+      AND NOT EXISTS(SELECT FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+  WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','f')
+    AND a.attnum>0 AND NOT a.attisdropped AND NOT(c.relname='users' AND a.attname='id')
+    AND has_column_privilege(r.oid,c.oid,a.attnum,'SELECT'))
+ AND NOT EXISTS(SELECT FROM pg_class s WHERE s.relnamespace='public'::regnamespace
+ AND CASE WHEN s.relkind='S' THEN has_sequence_privilege(r.oid,s.oid,'SELECT,USAGE,UPDATE') ELSE false END)
       AND NOT has_schema_privilege(r.oid,'public','CREATE')
       AND NOT EXISTS (
         SELECT FROM pg_class c WHERE c.relnamespace='public'::regnamespace
@@ -535,7 +432,7 @@ async function preflightPermissions(db, old = 'erp_api', login = targetLogin) {
     `SELECT current_user='neondb_owner'
     AND pg_has_role(current_user,'pg_signal_backend','USAGE')
     AND NOT rolsuper AND NOT rolcreaterole
-    AND NOT pg_has_role(oid,'neon_superuser','MEMBER') AS ok
+    AND pg_has_role(oid,to_regrole('neon_superuser'),'MEMBER') IS NOT TRUE AS ok
     FROM pg_roles WHERE rolname=$1`,
     [old],
   );
@@ -557,7 +454,7 @@ async function assertRetired(db, old = 'erp_api') {
     `SELECT NOT rolcanlogin AND NOT EXISTS (
     SELECT FROM pg_stat_activity WHERE usename IN ($1,'erp_api')
   ) AND NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname='erp_api')
-    AND ($1='erp_api' OR NOT pg_has_role(oid,'erp_api','USAGE')) AS blocked FROM pg_roles WHERE rolname=$1`,
+    AND ($1='erp_api' OR (NOT pg_has_role(oid,'erp_api','USAGE') AND NOT pg_has_role(oid,'erp_api','SET'))) AS blocked FROM pg_roles WHERE rolname=$1`,
     [old],
   );
   assert.equal(state?.blocked, true);
@@ -584,6 +481,8 @@ async function enableNewWriter(
       [login],
     );
     assert.equal(row.ok, true);
+    await checkPrivileges(db, targetVersion, login, true);
+    await assertExclusive(db, login);
     await assertRetired(db, old);
     await db.query('COMMIT');
   } catch (error) {
@@ -618,66 +517,169 @@ async function lockRelease(db) {
   assert.ok(lock.ok);
 }
 
-// The API account is dedicated to this ERP. Keep it disabled on any failure.
-async function migrationWindow(db, env, file) {
+function migrationSource(env) {
+  const { DataSource } = require('typeorm');
+  return new DataSource({
+    type: 'postgres',
+    host: env.DB_HOST,
+    port: Number(env.DB_PORT || 5432),
+    username: env.DB_USERNAME,
+    password: env.DB_PASSWORD,
+    database: env.DB_NAME,
+    ssl: { rejectUnauthorized: true },
+    schema: 'public',
+    installExtensions: false,
+    synchronize: false,
+    migrationsRun: false,
+    migrations: [path.join(__dirname, '../dist/database/migrations/*.js')],
+  });
+}
+const oldAccess = (env, connect) =>
+  connect(env, true, (db) => checkOutgoing(db, originSchema, sourceLogin));
+
+const services = {
+  connect: withDb,
+  newAccess: checkNewConnection,
+  documents: checkDocuments,
+  archive,
+  source: migrationSource,
+  backup,
+};
+
+// Production always uses the adapters above. The rehearsal injects only loopback
+// connections, a local dump adapter and synthetic object storage.
+async function migrationWindow(db, env, file, io = services) {
+  checkReleaseFiles();
   await lockRelease(db);
+  await db.query("SET TIME ZONE 'UTC'");
   const old = env.DB_API_USERNAME;
-  const sourceVersion = old === 'erp_api' ? '0.2.1' : '0.2.2';
+  assert.equal(old, sourceLogin);
+  assert.ok(
+    env.DB_API_NEXT_PASSWORD &&
+      env.DB_API_NEXT_PASSWORD !== env.DB_API_PASSWORD,
+  );
   const [role] = await db.query(
     'SELECT rolcanlogin AS enabled FROM pg_roles WHERE rolname=$1',
     [old],
   );
   const version = await inspect(db);
   if (role.enabled) {
-    assert.equal(version, sourceVersion);
-    await withDb(env, true, (db) => checkPrivileges(db, version, old));
-    assert.ok(!fs.existsSync(file) && !fs.existsSync(file + '.json'));
-    await checkDocuments(db, env);
+    assert.equal(version, originSchema);
+    for (const suffix of ['', '.json', '.proof'])
+      assert.ok(!fs.existsSync(file + suffix));
+    const repairSequence = await oldAccess(env, io.connect);
+    await io.documents(db, env);
+    if (repairSequence) {
+      // A separate writer connection cannot see the uncommitted REVOKE.
+      await db.query('BEGIN');
+      try {
+        await db.query("SET LOCAL lock_timeout = '15s'");
+        await db.query(
+          'REVOKE SELECT, USAGE ON SEQUENCE public.migrations_id_seq FROM erp_api',
+        );
+        await checkPrivileges(db, originSchema, 'erp_api', true);
+        await checkPrivileges(db, originSchema, old, true);
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK');
+        throw error;
+      }
+    } else {
+      await checkPrivileges(db, originSchema, 'erp_api', true);
+    }
   } else {
-    // Resume only this window, with an intact verified backup.
-    await checkedDump(file, sourceVersion);
+    await assertRetired(db, old);
+    await checkedDump(file, originSchema);
+    if (version === targetVersion) return verifyLocked(db, env, file, io);
+    await checkReader(db);
   }
-  assert.ok(
-    old !== targetLogin && env.DB_API_NEXT_PASSWORD !== env.DB_API_PASSWORD,
-  );
   await prepareLogin(db, targetLogin, env.DB_API_NEXT_PASSWORD);
   await preflightPermissions(db, old);
-  await checkNewConnection(env);
-  const assertBlocked = await retireWriter(db, old);
-  await db.query("SET TIME ZONE 'UTC'");
-  if (role.enabled) await backup(db, env, version, file);
-  const saved = await checkedDump(file, sourceVersion);
-  if (version === '0.2.1') {
-    assert.deepEqual((await db.query(previousSQL))[0].snapshot, saved.snapshot);
-    await assertBlocked();
-    const { DataSource } = require('typeorm');
-    const source = new DataSource({
-      type: 'postgres',
-      host: env.DB_HOST,
-      port: Number(env.DB_PORT || 5432),
-      username: env.DB_USERNAME,
-      password: env.DB_PASSWORD,
-      database: env.DB_NAME,
-      ssl: { rejectUnauthorized: true },
-      installExtensions: false,
-      synchronize: false,
-      migrationsRun: false,
-      migrations: [path.join(__dirname, '../dist/database/migrations/*.js')],
-    });
+  await io.newAccess(env);
+  const [{ major }] = await db.query(
+    "SELECT current_setting('server_version_num')::int / 10000 AS major",
+  );
+  assert.ok(major >= 16 && major <= 18);
+  docker(['image', 'inspect', 'postgres:' + major + '-alpine']);
+  const blocked = await retireWriter(db, old);
+  if (role.enabled) {
+    const documents = await io.archive(db, env);
+    await blocked();
+    await io.backup(db, env, version, file, undefined, documents);
+  }
+  const saved = await checkedDump(file, originSchema);
+  if (originSchema !== targetVersion && version === originSchema) {
+    assert.match(saved.documents, /^[a-f0-9]{64}$/);
+    await io.archive(db, env, saved.documents);
+    await blocked();
+    const source = io.source(env);
     await source.initialize();
     try {
-      await require('../dist/database/release-schema').applyReleaseMigration(
-        source,
+      assert.deepEqual(
+        (await db.query(previousSQL))[0].snapshot,
+        saved.snapshot,
       );
+      await applyReleaseMigration(source, async (runner) => {
+        await verify(runner, saved);
+        await checkPrivileges(runner, targetVersion, 'erp_api', true);
+      });
     } finally {
       await source.destroy();
     }
   }
-  await assertBlocked();
-  await verify(db, saved);
-  await checkDocuments(db, env);
-  await assertRetired(db, old);
+  await blocked();
+  await verifyLocked(db, env, file, io);
+}
+async function verifyLocked(db, env, file, io = services) {
+  assert.equal(env.DB_API_USERNAME, sourceLogin);
+  await assertRetired(db, sourceLogin);
+  await assertExclusive(db, 'erp_api');
   await checkReader(db);
+  await checkPrivileges(db, targetVersion, 'erp_api', true);
+  const saved = await checkedDump(file, originSchema);
+  assert.match(saved.documents, /^[a-f0-9]{64}$/);
+  await verify(db, saved);
+  await io.archive(db, env, saved.documents);
+  await io.documents(db, env);
+  await io.newAccess(env);
+}
+async function activate(db, env, file, io = services) {
+  await lockRelease(db);
+  await db.query("SET TIME ZONE 'UTC'");
+  await enableNewWriter(db, () => verifyLocked(db, env, file, io), sourceLogin);
+}
+
+async function confirmOrigin(env, connect = withDb) {
+  checkReleaseFiles();
+  assert.equal(env.DB_API_USERNAME, sourceLogin);
+  await connect(env, false, async (db) => {
+    await db.query('BEGIN READ ONLY');
+    await inspect(db, originSchema);
+    await assertExclusive(db, sourceLogin);
+    const [state] = await db.query(
+      'SELECT to_regrole($1) IS NULL AND EXISTS (SELECT id FROM public.users) AS ready',
+      [targetLogin],
+    );
+    assert.ok(state.ready);
+    await oldAccess(env, connect);
+  });
+}
+
+function productionEnv(
+  raw = fs.readFileSync(path.join(__dirname, '../.env.production.local')),
+) {
+  const env = parse(raw);
+  assert.ok(
+    /^[a-zA-Z0-9_-]+$/.test(env.DB_NAME || '') &&
+      env.DB_USERNAME === 'neondb_owner' &&
+      (env.DB_API_USERNAME === 'erp_api' ||
+        loginPattern.test(env.DB_API_USERNAME)) &&
+      env.DB_SSL === 'true' &&
+      /^[a-z0-9.-]+\.neon\.tech$/.test(env.DB_HOST) &&
+      env.B2_BUCKET === require('./release-target.cjs')().bucket,
+  );
+  env.DB_HOST = env.DB_HOST.replace('-pooler.', '.');
+  return env;
 }
 
 async function main(action, file, rescue) {
@@ -690,6 +692,8 @@ async function main(action, file, rescue) {
       'rollback',
       'migrate',
       'activate',
+      'locked',
+      'origin',
     ].includes(action),
   );
   if (action !== 'inspect') assert.ok(file);
@@ -712,39 +716,23 @@ async function main(action, file, rescue) {
       assert.equal(check.status, 0, 'Directorio de respaldo no privado');
     }
   }
-  const env = parse(
-    fs.readFileSync(path.join(__dirname, '../.env.production.local')),
-  );
-  assert.ok(
-    /^[a-zA-Z0-9_-]+$/.test(env.DB_NAME || '') &&
-      env.DB_USERNAME === 'neondb_owner' &&
-      (env.DB_API_USERNAME === 'erp_api' ||
-        loginPattern.test(env.DB_API_USERNAME)) &&
-      env.DB_SSL === 'true' &&
-      /^[a-z0-9.-]+\.neon\.tech$/.test(env.DB_HOST) &&
-      env.B2_BUCKET === 'contractor-erp-documents',
-  );
-  env.DB_HOST = env.DB_HOST.replace('-pooler.', '.');
+  const env = productionEnv();
+  checkReleaseFiles();
   if (action === 'activate') {
     assert.equal(rescue, 'VERIFIED-REVISION');
+    return withDb(env, false, (db) => activate(db, env, file));
+  }
+  if (action === 'origin') {
+    assert.equal(env.DB_API_USERNAME, sourceLogin);
+    for (const suffix of ['', '.json', '.proof'])
+      assert.ok(!fs.existsSync(file + suffix));
+    return confirmOrigin(env);
+  }
+  if (action === 'locked') {
     return withDb(env, false, async (db) => {
       await lockRelease(db);
       await db.query("SET TIME ZONE 'UTC'");
-      await enableNewWriter(
-        db,
-        async () => {
-          await verify(
-            db,
-            await checkedDump(
-              file,
-              env.DB_API_USERNAME === 'erp_api' ? '0.2.1' : '0.2.2',
-            ),
-          );
-          await checkDocuments(db, env);
-          await checkNewConnection(env);
-        },
-        env.DB_API_USERNAME,
-      );
+      await verifyLocked(db, env, file);
     });
   }
   if (action === 'migrate') {
@@ -752,42 +740,32 @@ async function main(action, file, rescue) {
     return withDb(env, false, (db) => migrationWindow(db, env, file));
   }
   if (action === 'inspect')
-    assert.ok(
-      file === undefined ||
-        versions.some((v) => String(v.migrations.length) === file),
-    );
-  const expected =
-    action === 'inspect' && file
-      ? versions.find((v) => String(v.migrations.length) === file).version
-      : action === 'verify' || action === 'rollback'
-        ? '0.2.2'
-        : undefined;
+    assert.ok(file === undefined || file === apiVersion);
+  const expected = ['inspect', 'verify', 'rollback'].includes(action)
+    ? targetVersion
+    : undefined;
   const version = await withDb(env, false, async (db) => {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await db.query("SET LOCAL TIME ZONE 'UTC'");
     const [owner] = await db.query('SELECT current_user AS role');
     assert.equal(owner.role, 'neondb_owner');
     const version = await inspect(db, expected);
-    if (version === '0.2.2' && action === 'inspect') {
-      await assertRetired(
-        db,
-        env.DB_API_USERNAME === targetLogin ? 'erp_api' : env.DB_API_USERNAME,
-      );
+    if (action === 'inspect') {
+      if (sourceLogin !== targetLogin) await assertRetired(db, sourceLogin);
       await assertExclusive(db, targetLogin);
+      const [state] = await db.query(
+        "SELECT pg_has_role($1::name,'erp_api','USAGE') AND NOT pg_has_role($1::name,'erp_api','SET') AS active",
+        [targetLogin],
+      );
+      assert.equal(state.active, true);
     }
     if (action === 'verify')
-      await verify(
-        db,
-        await checkedDump(
-          file,
-          env.DB_API_USERNAME === 'erp_api' ? '0.2.1' : '0.2.2',
-        ),
-      );
+      await verify(db, await checkedDump(file, originSchema));
     if (action === 'rollback') {
-      await assertRetired(db);
+      await assertRetired(db, sourceLogin);
       await assertExclusive(db, 'erp_api');
-      await checkedDump(file, '0.2.1');
-      await checkedDump(rescue, '0.2.2');
+      await checkedDump(file, sourceVersion);
+      await checkedDump(rescue, targetVersion);
     }
     if (action !== 'rescue') await checkDocuments(db, env);
     if (action === 'backup' || action === 'rescue')
@@ -796,7 +774,7 @@ async function main(action, file, rescue) {
     return version;
   });
   if (action === 'rescue') return;
-  const next = version === '0.2.2' && env.DB_API_USERNAME !== targetLogin;
+  const next = version === targetVersion && env.DB_API_USERNAME !== targetLogin;
   if (action !== 'rollback' && action !== 'verify') {
     if (next) assert.ok(env.DB_API_NEXT_PASSWORD);
     await withDb(
@@ -815,22 +793,15 @@ async function main(action, file, rescue) {
     );
   }
   if (action === 'rollback') {
-    const { DataSource } = require('typeorm');
-    const source = new DataSource({
-      type: 'postgres',
-      host: env.DB_HOST,
-      port: Number(env.DB_PORT || 5432),
-      username: env.DB_USERNAME,
-      password: env.DB_PASSWORD,
-      database: env.DB_NAME,
-      ssl: { rejectUnauthorized: true },
-      schema: 'public',
-      installExtensions: false,
-      migrations: [path.join(__dirname, '../dist/database/migrations/*.js')],
-    });
+    const source = migrationSource(env);
     await source.initialize();
     try {
-      await rollback(source, file, rescue);
+      await withDb(env, false, async (db) => {
+        await lockRelease(db);
+        await assertRetired(db, sourceLogin);
+        await assertExclusive(db, 'erp_api');
+        await rollback(source, file, rescue);
+      });
     } finally {
       await source.destroy();
     }
@@ -845,6 +816,16 @@ if (require.main === module)
     process.exitCode = 1;
   });
 module.exports = {
+  productionEnv,
+  confirmOrigin,
+  withDb,
+  migrationWindow,
+  verifyLocked,
+  activate,
+  checkDocuments,
+  assertExclusive,
+  sourceLogin,
+  targetLogin,
   releaseLogin,
   prepareLogin,
   retireWriter,

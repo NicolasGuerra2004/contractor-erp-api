@@ -1,3 +1,4 @@
+import { ProjectOrder } from './entities/project-order.entity';
 import { DocumentStorage } from '../files/document-storage';
 import { FileFolder } from '../files/enums/file-folder.enum';
 import { paymentPlan } from './payment-plan';
@@ -5,6 +6,9 @@ import { PaymentModality } from './enums/projects-payments.enum';
 import { ProjectStatus } from './enums/projects-status.enum';
 import {
   billingProgress,
+  billingRevision,
+  CLOSURE_TOLERANCE_CLP,
+  grossWithVat,
   hasValidAdjustmentConfirmation,
   isIssued,
 } from './billing';
@@ -32,6 +36,7 @@ import { Client } from '../clients/entities/client.entity';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import {
   checkVersion,
+  versionConflict,
   checkVersionedWrite,
 } from '../common/utils/version.util';
 import { Invoice } from '../invoices/entities/invoice.entity';
@@ -51,8 +56,6 @@ export class ProjectsService {
   constructor(
     @InjectRepository(Project)
     private readonly projectRepository: Repository<Project>,
-    @InjectRepository(ProjectDetail)
-    private readonly projectDetailRepository: Repository<ProjectDetail>,
     private readonly clientsService: ClientsService,
     private readonly storage: DocumentStorage,
     private readonly dataSource: DataSource,
@@ -117,6 +120,8 @@ export class ProjectsService {
 
         const project = projects.create({
           ...projectData,
+          requires_order:
+            projectData.requires_order ?? client.requires_order ?? false,
           additional_number,
           parent_project: parent,
           client,
@@ -194,7 +199,7 @@ export class ProjectsService {
       .limit(limit)
       .offset(offset)
       .getMany();
-    if (order && data.length) {
+    if (data.length) {
       const invoices = await this.projectRepository.manager
         .createQueryBuilder(Invoice, 'i')
         .select('i.project_id', 'project_id')
@@ -210,12 +215,22 @@ export class ProjectsService {
             'status' | 'sii_number' | 'total_amount' | 'pdf_path'
           > & { project_id: string }
         >();
+      const byProject = new Map<string, typeof invoices>();
+      for (const invoice of invoices) {
+        const group = byProject.get(invoice.project_id);
+        if (group) group.push(invoice);
+        else byProject.set(invoice.project_id, [invoice]);
+      }
       for (const p of data) {
-        const rows = invoices.filter((i) => i.project_id === p.id);
-        const { gross, invoiced, paid } = billingProgress(p.total_net, rows);
+        const rows = byProject.get(p.id) ?? [];
+        const { gross, invoiced, paid, missing } = billingProgress(
+          p.total_net,
+          rows,
+        );
         Object.assign(p, {
           billing: {
             gross,
+            missing,
             invoiced,
             paid,
             numbers: rows.filter(isIssued).map((i) => i.sii_number),
@@ -298,12 +313,25 @@ export class ProjectsService {
       (adjustment) => adjustment.active,
     );
     const progress = billingProgress(project.total_net, project.invoices);
+    if (
+      project.requires_order &&
+      project.invoices
+        .filter(isIssued)
+        .some(
+          (i) =>
+            !project.orders.some((o) => o.number === i.purchase_order_number),
+        )
+    ) {
+      progress.can_close = false;
+      progress.can_close_with_adjustment = false;
+    }
     if (activeAdjustment) {
       progress.pending_invoice = 0;
       progress.pending_payment = 0;
     }
     return Object.assign(project, {
       progress,
+      billing_revision: billingRevision(project.invoices),
       active_closure_adjustment: activeAdjustment ?? null,
     });
   }
@@ -326,6 +354,7 @@ export class ProjectsService {
       details,
       work_completed_confirmation,
       adjustment_confirmation,
+      billing_revision,
       ...toUpdate
     }: UpdateProjectDto,
     manager: EntityManager,
@@ -333,19 +362,14 @@ export class ProjectsService {
     const projects = manager.getRepository(Project);
     const currentProject = await this.findOneSimple(id, projects, true);
     checkVersion(currentProject.version, expected_version);
-    if (
-      adjustment_confirmation &&
-      (currentProject.status === ProjectStatus.PAID ||
-        toUpdate.status !== ProjectStatus.PAID)
-    )
+    const isNewClosure =
+      toUpdate.status === ProjectStatus.PAID &&
+      currentProject.status !== ProjectStatus.PAID;
+    if ((adjustment_confirmation || billing_revision) && !isNewClosure)
       throw new BadRequestException(
         'A closure adjustment confirmation is only valid for a new paid closure',
       );
-    if (
-      work_completed_confirmation !== undefined &&
-      (currentProject.status === ProjectStatus.PAID ||
-        toUpdate.status !== ProjectStatus.PAID)
-    )
+    if (work_completed_confirmation !== undefined && !isNewClosure)
       throw new BadRequestException(
         'Work completion confirmation is only valid when closing a project',
       );
@@ -434,7 +458,7 @@ export class ProjectsService {
           mode === PaymentModality.SINGLE_PAYMENT
             ? [
                 {
-                  amount: nextNet + Math.round((nextNet * 19) / 100),
+                  amount: grossWithVat(nextNet),
                   expected_date: original[0].expected_date,
                 },
               ]
@@ -456,10 +480,15 @@ export class ProjectsService {
         );
     }
     const adjustments = manager.getRepository(ProjectClosureAdjustment);
-    const activeAdjustment = await adjustments.findOneBy({
-      project: { id },
-      active: true,
-    });
+    const reopening =
+      currentProject.status === ProjectStatus.PAID &&
+      toUpdate.status !== undefined &&
+      toUpdate.status !== ProjectStatus.PAID;
+    const activeAdjustment =
+      reopening ||
+      (currentProject.status === ProjectStatus.PAID && editingBudget)
+        ? await adjustments.findOneBy({ project: { id }, active: true })
+        : null;
     if (currentProject.status === ProjectStatus.PAID && editingBudget) {
       const progress = billingProgress(
         nextNet,
@@ -476,9 +505,15 @@ export class ProjectsService {
         );
     }
 
-    const isNewClosure =
-      toUpdate.status === ProjectStatus.PAID &&
-      currentProject.status !== ProjectStatus.PAID;
+    if (
+      currentProject.status === ProjectStatus.PAID &&
+      !reopening &&
+      toUpdate.requires_order !== undefined &&
+      toUpdate.requires_order !== currentProject.requires_order
+    )
+      throw new BadRequestException(
+        'Reopen paid project before changing order requirements',
+      );
     if (isNewClosure) {
       if (!work_completed_confirmation)
         throw new BadRequestException(
@@ -488,67 +523,15 @@ export class ProjectsService {
         throw new BadRequestException(
           'Complete the work before closing the project as paid',
         );
-      const issued = await manager.findBy(Invoice, { project: { id } });
-      const progress = billingProgress(nextNet, issued);
-      if (!progress.issued)
-        throw new BadRequestException({
-          code: 'NO_ISSUED_INVOICE',
-          message: 'No issued invoice',
-        });
-      if (!progress.settled)
-        throw new BadRequestException({
-          code: 'UNPAID_INVOICE',
-          message: 'Unpaid issued invoice',
-        });
-      if (progress.missing)
-        throw new BadRequestException({
-          code: 'INVOICE_PDF',
-          message: 'Paid project invoice PDF unavailable',
-        });
-      if (Math.abs(progress.difference) > 1000)
-        throw new BadRequestException({
-          code: 'OUTSIDE_TOLERANCE',
-          message: 'Billing difference exceeds tolerance',
-        });
-      if (progress.can_close && adjustment_confirmation)
-        throw new BadRequestException(
-          'An adjustment confirmation is not needed for an exact closure',
-        );
-      if (progress.can_close_with_adjustment) {
-        if (
-          !adjustment_confirmation ||
-          !hasValidAdjustmentConfirmation(progress, adjustment_confirmation)
-        )
-          throw new BadRequestException(
-            'Confirm the exact billing difference and provide an adjustment reason',
-          );
-        await adjustments.save(
-          adjustments.create({
-            project: currentProject,
-            difference: progress.difference,
-            reason: adjustment_confirmation.reason.trim(),
-            active: true,
-          }),
-        );
-      }
-      // Recheck only at closure. A stored path can outlive its object.
-      for (const invoice of issued.filter(isIssued)) {
-        const name =
-          /^\/api\/v1\/files\/invoices\/([\w.-]+\.[pP][dD][fF])$/.exec(
-            invoice.pdf_path ?? '',
-          )?.[1];
-        if (!name || !(await this.storage.hasFile(FileFolder.INVOICES, name)))
-          throw new BadRequestException({
-            code: 'INVOICE_PDF',
-            message: 'Paid project invoice PDF unavailable',
-          });
-      }
-    } else if (
-      currentProject.status === ProjectStatus.PAID &&
-      toUpdate.status !== undefined &&
-      toUpdate.status !== ProjectStatus.PAID &&
-      activeAdjustment
-    ) {
+      await this.applyPaidClosure(
+        manager,
+        currentProject,
+        nextNet,
+        adjustment_confirmation,
+        billing_revision,
+        toUpdate.requires_order ?? currentProject.requires_order,
+      );
+    } else if (reopening && activeAdjustment) {
       await adjustments.update({ id: activeAdjustment.id }, { active: false });
     }
 
@@ -582,6 +565,89 @@ export class ProjectsService {
     }
 
     return this.findOne(id, projects);
+  }
+
+  private async applyPaidClosure(
+    manager: EntityManager,
+    currentProject: Project,
+    nextNet: number,
+    confirmation: UpdateProjectDto['adjustment_confirmation'],
+    revision?: string,
+    requiresOrder?: boolean | null,
+  ) {
+    const { id } = currentProject;
+    const adjustments = manager.getRepository(ProjectClosureAdjustment);
+    const issued = await manager.findBy(Invoice, { project: { id } });
+    if (revision && revision !== billingRevision(issued)) versionConflict();
+    const progress = billingProgress(nextNet, issued);
+    if (!progress.issued)
+      throw new BadRequestException({
+        code: 'NO_ISSUED_INVOICE',
+        message: 'No issued invoice',
+      });
+    if (!progress.settled)
+      throw new BadRequestException({
+        code: 'UNPAID_INVOICE',
+        message: 'Unpaid issued invoice',
+      });
+    if (progress.missing)
+      throw new BadRequestException({
+        code: 'INVOICE_PDF',
+        message: 'Paid project invoice PDF unavailable',
+      });
+    if (Math.abs(progress.difference) > CLOSURE_TOLERANCE_CLP)
+      throw new BadRequestException({
+        code: 'OUTSIDE_TOLERANCE',
+        message: 'Billing difference exceeds tolerance',
+      });
+    if (progress.can_close && confirmation)
+      throw new BadRequestException(
+        'An adjustment confirmation is not needed for an exact closure',
+      );
+    if (progress.can_close_with_adjustment) {
+      if (
+        !confirmation ||
+        !hasValidAdjustmentConfirmation(progress, confirmation)
+      )
+        throw new BadRequestException(
+          'Confirm the exact billing difference and provide an adjustment reason',
+        );
+      await adjustments.save(
+        adjustments.create({
+          project: currentProject,
+          difference: progress.difference,
+          reason: confirmation.reason.trim(),
+          active: true,
+        }),
+      );
+    }
+    if (requiresOrder) {
+      const orders = await manager.findBy(ProjectOrder, { project: { id } });
+      for (const number of new Set(
+        issued.filter(isIssued).map((i) => i.purchase_order_number),
+      )) {
+        const order = orders.find((o) => o.number === number);
+        const file = /^\/api\/v1\/files\/orders\/([\w.-]+\.pdf)$/i.exec(
+          order?.pdf_path ?? '',
+        )?.[1];
+        if (!file || !(await this.storage.hasFile(FileFolder.ORDERS, file)))
+          throw new BadRequestException({
+            code: 'ORDER_REQUIRED',
+            message: 'Revisa la OC y su PDF para cada factura del folio.',
+          });
+      }
+    }
+    // Recheck only at closure. A stored path can outlive its object.
+    for (const invoice of issued.filter(isIssued)) {
+      const name = /^\/api\/v1\/files\/invoices\/([\w.-]+\.[pP][dD][fF])$/.exec(
+        invoice.pdf_path ?? '',
+      )?.[1];
+      if (!name || !(await this.storage.hasFile(FileFolder.INVOICES, name)))
+        throw new BadRequestException({
+          code: 'INVOICE_PDF',
+          message: 'Paid project invoice PDF unavailable',
+        });
+    }
   }
 
   async remove(id: string, expectedVersion: number) {

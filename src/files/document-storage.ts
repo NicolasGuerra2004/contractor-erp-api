@@ -19,6 +19,7 @@ export interface StoredFile {
   name: string;
   size: number;
   mtime: Date;
+  etag?: string;
 }
 
 export abstract class DocumentStorage {

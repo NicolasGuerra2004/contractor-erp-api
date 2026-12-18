@@ -24,10 +24,13 @@ it('migrates empty and populated databases and reports every incompatible histor
     expect((await db.runMigrations()).map((m) => m.name)).toContain(
       'FinalIntegrity1797340000000',
     );
-    await db.undoLastMigration(); // ClosureAdjustmentsAndAdditionalProjects
-    await db.undoLastMigration(); // PaymentPlans
-    await db.undoLastMigration(); // FolioWorkflow
-    await db.undoLastMigration();
+    // Recreate the exact predecessor, independently of later migration counts.
+    while (
+      (
+        await db.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1')
+      )[0]?.name !== 'FinancialRecordVersions1797336000000'
+    )
+      await db.undoLastMigration();
     const [project] = await db.query(`WITH c AS (
       INSERT INTO clients (name,rut) VALUES ('Sample','12345678-5') RETURNING id)
       INSERT INTO projects(client_id,sheet,date,title) SELECT id,1,'2025-01-01','Sample' FROM c RETURNING id`);
@@ -119,6 +122,19 @@ it('migrates empty and populated databases and reports every incompatible histor
       },
     ]);
     expect(await db.showMigrations()).toBe(false);
+    await db.undoLastMigration();
+    await db.query(
+      `INSERT INTO invoices(project_id,issue_date,due_date,net_amount,iva_amount,total_amount)
+      VALUES ($1,'2025-01-01','2025-02-01',100,19,119)`,
+      [project.id],
+    );
+    await expect(db.undoLastMigration()).rejects.toThrow(
+      'multiple active invoices',
+    );
+    expect(await db.query('SELECT count(*)::int AS n FROM invoices')).toEqual([
+      { n: 2 },
+    ]);
+    await db.runMigrations();
     await expect(
       db.query(`INSERT INTO debts(service_type,period,provider,amount,due_date)
       VALUES ('LUZ','2025-02','RED SUR',500,'2025-02-01')`),

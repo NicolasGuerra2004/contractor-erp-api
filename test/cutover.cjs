@@ -76,6 +76,7 @@ async function test() {
     INSERT INTO users(email,password,full_name) VALUES('lab@example.invalid','disabled','Test');
     INSERT INTO clients(name,rut) VALUES ('Test','11111111-1');
     GRANT SELECT,INSERT,UPDATE,DELETE ON users,projects,clients,debts,invoices,project_details,materials,purchase_documents TO erp_api;
+    GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO erp_api;
     GRANT SELECT,INSERT ON project_orders TO erp_api`);
   const insert = (db, sheet) =>
     db.query(
@@ -84,11 +85,11 @@ async function test() {
       [sheet],
     );
   const before = {
-    version: '0.2.1',
+    version: '0.2.2',
     historic: (await owner.query(historicSQL))[0].snapshot,
   };
   const old = await connect('erp_api');
-  await checkPrivileges(old, '0.2.1');
+  await checkPrivileges(old, '0.2.2');
   const version = require('../package.json').version;
   const name = releaseLogin(version);
   const { randomBytes } = require('node:crypto');
@@ -132,7 +133,32 @@ async function test() {
   }
   await verify(owner, before);
   await assert.rejects(connect('erp_api'), { code: '28000' });
-  await next.query('SELECT count(*) FROM users');
+  const { AuthService } = require('../dist/auth/auth.service');
+  const { User } = require('../dist/auth/entities/user.entity');
+  const startup = await new DataSource({
+    ...options,
+    username: name,
+    password: secret,
+    entities: [User],
+  }).initialize();
+  try {
+    const auth = new AuthService(
+      startup.getRepository(User),
+      null,
+      {
+        get: (key) => (key === 'NODE_ENV' ? 'production' : undefined),
+      },
+      startup,
+    );
+    await auth.onModuleInit();
+    await owner.query(
+      'CREATE TEMP TABLE saved_users AS TABLE users; DELETE FROM users',
+    );
+    await assert.rejects(auth.onModuleInit(), /alta inicial autorizada/);
+    await owner.query('INSERT INTO users SELECT * FROM saved_users');
+  } finally {
+    await startup.destroy();
+  }
   await assert.rejects(next.query('SELECT password FROM users'), {
     code: '42501',
   });
@@ -159,14 +185,14 @@ async function test() {
     await denied();
   });
   await assert.rejects(connect('erp_api'), { code: '28000' });
-  await checkPrivileges(next, '0.2.2', name);
+  await checkPrivileges(next, '0.2.3', name);
   await insert(next, 3);
   assert.deepEqual(await owner.query('SELECT sheet FROM projects'), [
     { sheet: 3 },
   ]);
   await assertRetired(owner);
   console.log(
-    'OK 0.2.1 -> ' +
+    'OK 0.2.2 -> ' +
       version +
       '. SCRAM, maintenance permissions, rollback, read-only startup, exclusive writer.',
   );
@@ -174,7 +200,7 @@ async function test() {
   const future = major + '.' + minor + '.' + (Number(patch) + 1);
   const nextName = releaseLogin(future);
   const sameSchema = {
-    version: '0.2.2',
+    version: '0.2.3',
     snapshot: (await owner.query(dumpSQL))[0].snapshot,
   };
   const nextSecret = randomBytes(32).toString('base64url');
@@ -212,7 +238,7 @@ async function test() {
   );
   await assert.rejects(connect(name, secret), { code: '28000' });
   await assert.rejects(connect('erp_api'), { code: '28000' });
-  await checkPrivileges(candidate, '0.2.2', nextName);
+  await checkPrivileges(candidate, '0.2.3', nextName);
   await insert(candidate, 6);
   assert.deepEqual(
     await owner.query('SELECT sheet FROM projects ORDER BY sheet'),

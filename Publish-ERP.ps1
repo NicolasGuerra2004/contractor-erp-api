@@ -1,12 +1,14 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [ValidateSet('', 'Prepare', 'Deploy', 'Verify')][string]$Action = '',
-  [switch]$Simulate, [switch]$AuthorizeSigning,
-  [string]$PreviousUpdates, [string]$Release, [switch]$Resume
+  [switch]$Simulate, [switch]$AuthorizeSigning, [switch]$Isolated,
+  [string]$PreviousUpdates, [string]$Release, [switch]$Resume,
+  [string]$RecoveryRevision
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot 'scripts\ReleaseChecks.ps1')
 $api = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $parent = Split-Path -Parent $api
 $webCandidates = @(Get-ChildItem -LiteralPath $parent -Directory | Where-Object {
@@ -27,17 +29,31 @@ $releaseConfig = Get-Content -LiteralPath (Join-Path $api 'release.config.json')
 $version = [string]$apiPackage.version
 $webVersion = [string]$webPackage.version
 $previousVersion = [string]$releaseConfig.previousVersion
+$minimumClient = [string]$releaseConfig.minimumClientVersion
+if ($minimumClient -cne '0.2.3') { throw 'Esta transición exige el bloqueo de 0.2.2 y anteriores.' }
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $webVersion -notmatch '^\d+\.\d+\.\d+$') {
   throw 'No se pudo leer una versión semántica.'
 }
 if ($previousVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Falta la versión de referencia en release.config.json.' }
 
+if ($Isolated -and ($Action -ne 'Prepare' -or $AuthorizeSigning -or $Simulate -or $Resume)) {
+  throw 'El ensayo aislado solo admite Prepare sin firma.'
+}
+$previousApi = $previousVersion
+if ($releaseConfig.PSObject.Properties['previousApiVersion']) { $previousApi = $releaseConfig.previousApiVersion }
+$frontendOnly = $version -cne $webVersion
+if ($webVersion -cne $releaseConfig.targetVersion -or [version]$webVersion -le [version]$previousVersion -or
+    ($previousVersion -ceq '0.2.2' -and ($frontendOnly -or $webVersion -cne '0.2.3' -or $previousApi -cne $previousVersion)) -or
+    ([version]$previousVersion -lt [version]'0.2.2') -or
+    ($frontendOnly -and ($version -cne $previousApi -or [version]$version -lt [version]'0.2.3'))) {
+  throw 'Este relevo exige la candidata completa y su referencia anterior.'
+}
 $logs = Join-Path $api 'release.local'
 New-Item $logs -ItemType Directory -Force | Out-Null
 $log = Join-Path $logs ("publish-" + [guid]::NewGuid().ToString('N') + '.log')
 function Write-ReleaseEvent([string]$event) {
   $line = [DateTime]::UtcNow.ToString('o') + ' ' + $Action + ' ' + $event
-  Add-Content -LiteralPath $log -Value $line
+  Add-Content -LiteralPath $log -Value $line -Encoding UTF8
   Write-Host $line
 }
 function Get-ChangedFiles([string]$repository) {
@@ -94,6 +110,7 @@ function Find-PreviousUpdates {
     try {
       $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
       if ($metadata.version -eq $previousVersion -and !$metadata.rehearsal -and
+        (Get-FileHash -LiteralPath (Join-Path $directory.FullName 'sha256.json')).Hash -eq $releaseConfig.previousPackage -and
         (Test-Path -LiteralPath (Join-Path $updates 'latest.json'))) {
         $matches += Get-Item -LiteralPath $updates
       }
@@ -133,11 +150,12 @@ function Find-ReleasePackage {
 function Invoke-ReleaseStep([string]$label, [string]$directory, [scriptblock]$run) {
   Write-ReleaseEvent $label
   if ($Simulate) { return }
+  $timer = [Diagnostics.Stopwatch]::StartNew()
   Push-Location $directory
   try {
     & $run
     if ($LASTEXITCODE -ne 0) { throw "Fallo en $label (código $LASTEXITCODE)." }
-    Write-ReleaseEvent "OK $label"
+    Write-ReleaseEvent "OK $label ms=$($timer.ElapsedMilliseconds)"
   } finally { Pop-Location }
 }
 function Get-SourceFingerprint {
@@ -187,7 +205,7 @@ if (!$Action) {
 if ($Action -eq 'Prepare' -and !$Simulate -and !$PreviousUpdates) {
   $PreviousUpdates = Find-PreviousUpdates
   if (!$PreviousUpdates) {
-    throw 'No se encontró el paquete publicado 0.2.1. Indique -PreviousUpdates explícitamente.'
+    throw "No se encontró el paquete publicado $previousVersion. Indique -PreviousUpdates explícitamente."
   }
 }
 if (($Action -eq 'Deploy' -or $Action -eq 'Verify') -and !$Simulate -and !$Release) {
@@ -202,24 +220,17 @@ if ($Action -eq 'Prepare' -and $AuthorizeSigning -and $Simulate) {
 if ($AuthorizeSigning -and $Action -ne 'Prepare') {
   throw 'La firma solo se permite al preparar.'
 }
-$frontendOnly = $false
 if ($webVersion -ne $tauri.version) { throw 'La versión frontend no coincide con Tauri.' }
-if ($Action -eq 'Prepare' -and $version -ne $webVersion) {
-  if ($Simulate) { throw 'La simulación completa requiere versiones API, frontend y Tauri iguales.' }
+if ($frontendOnly -and !$Simulate) {
+  if (!$PreviousUpdates) { $PreviousUpdates = Find-PreviousUpdates }
+  if (!$PreviousUpdates) { throw 'Se requiere el paquete anterior para comprobar la compatibilidad.' }
   $previousUpdates = (Resolve-Path -LiteralPath $PreviousUpdates).Path
-  Push-Location $web
-  try {
-    $env:ERP_API_DIR = $api
-    $compatibility = & node scripts/release.mjs frontend-only-compatible $PreviousUpdates
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudo demostrar compatibilidad frontend-backend.' }
-    $frontendOnly = [string](@($compatibility | Where-Object { $_ })[-1]).Trim() -eq 'true'
-  } finally {
-    Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue
-    Pop-Location
-  }
+  $compatibility = Invoke-WebRelease 'frontend-only-compatible' $PreviousUpdates
+  $frontendOnly = [string](@($compatibility | Where-Object { $_ })[-1]).Trim() -eq 'true'
   if (!$frontendOnly) { throw 'Versiones distintas y compatibilidad no demostrada; se requiere preparación completa.' }
 }
-if ($Action -eq 'Deploy' -and !$Simulate -and $Release) {
+if ($Resume -and $Action -ne 'Deploy') { throw 'Reanudar exige la acción de publicación.' }
+if (!$Simulate -and $Release) {
   $Release = (Resolve-Path -LiteralPath $Release).Path
 }
 
@@ -230,9 +241,10 @@ if (!$componentSummary.Conclusive) {
   Write-ReleaseEvent 'Deteccion no concluyente; se conserva el procedimiento completo'
 }
 
+$originalApiDir = $env:ERP_API_DIR
 $locked = $false
 $publishMutex = $null
-if ($Action -eq 'Deploy' -and !$Simulate) {
+if ($Action -in @('Deploy','Verify') -and !$Simulate) {
   $publishMutex = New-Object System.Threading.Mutex($false, 'Global\ContractorERP-Production-Publish')
   try { $locked = $publishMutex.WaitOne(0) }
   catch [System.Threading.AbandonedMutexException] { $locked = $true }
@@ -242,10 +254,14 @@ if ($Action -eq 'Deploy' -and !$Simulate) {
   }
 }
 try {
+  if (!$Simulate -and $Action -ne 'Prepare') {
+    $targetJson = & node (Join-Path $api 'scripts/release-target.cjs')
+    if ($LASTEXITCODE) { throw 'Compruebe el archivo privado de destinos.' }
+    $target = $targetJson | ConvertFrom-Json
+  }
   if (!$Simulate -and $Action -ne 'Verify') {
-    & (Join-Path $api 'scripts\Assert-LocalDocker.ps1') -Postgres:($Action -eq 'Prepare' -and !$frontendOnly)
-    & (Join-Path $api 'scripts\Assert-PrivateBackup.ps1')
-    Write-ReleaseEvent 'Docker local y permisos privados verificados'
+    & (Join-Path $api 'scripts\Assert-LocalDocker.ps1')
+    if ($Isolated) { Write-ReleaseEvent 'Laboratorio local desechable sin acceso a destinos privados' }
   }
   $changes = $componentSummary.ApiFiles
   if ($Action -eq 'Prepare') {
@@ -254,39 +270,54 @@ try {
     if ($frontendOnly) {
       Write-ReleaseEvent 'API y migraciones compatibles e idénticas a la versión publicada; se reutilizan sin recompilar.'
     } else {
+      if (!$Simulate) { Assert-DockerImage 'postgres:16-alpine' }
       Invoke-ReleaseStep 'Pruebas locales PostgreSQL' $api { node test/run-local.cjs }
       Invoke-ReleaseStep 'Lint API' $api { npm.cmd run lint }
       Invoke-ReleaseStep 'Build API' $api { npm.cmd run build }
+      Invoke-ReleaseStep 'Respaldo y restauración documental simulados' $api { node --test test/document-archive.cjs }
       Invoke-ReleaseStep 'Migración y restauración aislada' $api { node test/run-local.cjs smoke }
     }
+    Invoke-ReleaseStep 'Relevo de credenciales simulado' $api { node --test test/release-credentials.cjs }
     Invoke-ReleaseStep 'Pruebas web' $web {
       $samples = $env:ERP_SAMPLE_DIR
+      $previousTest = $env:ERP_TEST_PREVIOUS_UPDATES
       try {
         Remove-Item Env:ERP_SAMPLE_DIR -ErrorAction SilentlyContinue
+        if ($Isolated) {
+          if (!$PreviousUpdates) { throw 'Falta el paquete anterior para verificar la firma existente.' }
+          $env:ERP_TEST_PREVIOUS_UPDATES = $PreviousUpdates
+        }
         npm.cmd test
-      } finally { $env:ERP_SAMPLE_DIR = $samples }
+      } finally {
+        $env:ERP_SAMPLE_DIR = $samples
+        $env:ERP_TEST_PREVIOUS_UPDATES = $previousTest
+      }
     }
     Invoke-ReleaseStep 'Lint web' $web { npm.cmd run lint }
     Invoke-ReleaseStep 'Build UI local' $web {
+      $previousIsolation = $env:ERP_ISOLATED_BUILD
       $priorDir = $env:ERP_BUILD_DIR
       $priorUrl = $env:VITE_API_URL
       try {
-        $env:ERP_BUILD_DIR = 'dist-qa022'
+        $env:ERP_ISOLATED_BUILD = '1'
+        $env:ERP_BUILD_DIR = 'qa.local/dist-qa'
         $env:VITE_API_URL = 'http://localhost:3000/api/v1'
         npm.cmd run build
-      } finally { $env:ERP_BUILD_DIR = $priorDir; $env:VITE_API_URL = $priorUrl }
+      } finally { $env:ERP_ISOLATED_BUILD = $previousIsolation; $env:ERP_BUILD_DIR = $priorDir; $env:VITE_API_URL = $priorUrl }
     }
     Invoke-ReleaseStep 'Edge con datos sintéticos' $web {
+      $previousIsolation = $env:ERP_ISOLATED_BUILD
       $priorDir = $env:ERP_BUILD_DIR
       $priorUrl = $env:VITE_API_URL
       $samples = $env:ERP_SAMPLE_DIR
       try {
-        $env:ERP_BUILD_DIR = 'dist-qa022'
+        $env:ERP_ISOLATED_BUILD = '1'
+        $env:ERP_BUILD_DIR = 'qa.local/dist-qa'
         $env:VITE_API_URL = 'http://localhost:3000/api/v1'
         Remove-Item Env:ERP_SAMPLE_DIR -ErrorAction SilentlyContinue
         npm.cmd run test:ui
       } finally {
-        $env:ERP_BUILD_DIR = $priorDir
+        $env:ERP_ISOLATED_BUILD = $previousIsolation; $env:ERP_BUILD_DIR = $priorDir
         $env:VITE_API_URL = $priorUrl
         $env:ERP_SAMPLE_DIR = $samples
       }
@@ -295,15 +326,22 @@ try {
     Invoke-ReleaseStep 'Compatibilidad, versiones, hashes y activos' $web {
       $env:ERP_API_DIR = $api
       try {
-        if ($frontendOnly) { node scripts/release.mjs preflight $PreviousUpdates --frontend-only }
+        if ($frontendOnly -and $Isolated) { node scripts/release.mjs preflight $PreviousUpdates --frontend-only --isolated }
+        elseif ($frontendOnly) { node scripts/release.mjs preflight $PreviousUpdates --frontend-only }
+        elseif ($Isolated) { node scripts/release.mjs preflight $PreviousUpdates --isolated }
         else { node scripts/release.mjs preflight $PreviousUpdates }
       }
-      finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+      finally { $env:ERP_API_DIR = $originalApiDir }
     }
     if (!$frontendOnly) {
+      Invoke-ReleaseStep 'Compatibilidad del cliente anterior sin red externa' $api { node test/legacy-client.cjs $PreviousUpdates }
+      Invoke-ReleaseStep 'Ensayar ventana completa con datos sintéticos' $api { node test/release-window.cjs }
       Invoke-ReleaseStep 'Probar mantenimiento y relevo de permisos en PostgreSQL aislado' $api {
         & ./test/Test-Revision.ps1
-        & ./test/Test-Cutover.ps1 -Image "contractor-erp-api-rehearsal:$version-isolation"
+        & ./test/Test-Recovery.ps1
+        $labImage = "contractor-erp-api-rehearsal:$version-isolation"
+        if ($Isolated -and $env:ERP_OFFLINE_RUNTIME -eq '1') { $labImage += '-offline' }
+        & ./test/Test-Cutover.ps1 -Image $labImage
       }
     }
     if (!$Simulate) {
@@ -320,40 +358,52 @@ try {
           if ($frontendOnly) { & ./scripts/Prepare-Release.ps1 -AuthorizeSigning -FrontendOnly -PreviousUpdates $PreviousUpdates }
           else { & ./scripts/Prepare-Release.ps1 -AuthorizeSigning -PreviousUpdates $PreviousUpdates }
         }
-        finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+        finally { $env:ERP_API_DIR = $originalApiDir }
       }
     } else { Write-ReleaseEvent 'Sin firma ni paquete distribuible' }
     return
   }
 
-  $project = 'contractor-erp-517818'
-  $region = 'us-east4'
-  $service = 'contractor-erp-api'
-  $releaseTag = 'v' + $version.Replace('.', '-')
-  $credentialPrefix = "erp-api-$releaseTag"
-  $backend = $true
+  $backend = !$frontendOnly
   $done = @()
   if (!$Simulate) {
     if (!$Release) { throw 'Indique -Release con el paquete firmado.' }
+    $project = $target.project
+    $region = $target.region
+    $service = $target.service
     $meta = Get-Content -LiteralPath (Join-Path $Release 'release.json') -Raw | ConvertFrom-Json
     if ($meta.rehearsal -or $meta.version -ne $webVersion) { throw 'Paquete rechazado.' }
     $version = [string]$meta.version
-    $backend = !$meta.frontendOnly
+    $releaseTag = 'v' + $version.Replace('.', '-')
+    if ($meta.frontendOnly -isnot [bool] -or $meta.frontendOnly -ne $frontendOnly) { throw 'Tipo de paquete incompatible.' }
     if ($backend -and $apiPackage.version -ne $version) { throw 'Versiones API y paquete incompatibles.' }
     $id = (Get-FileHash -LiteralPath (Join-Path $Release 'sha256.json')).Hash
     $checkpoint = Join-Path $logs "$id.steps"
     $backup = Join-Path $logs "private\$id.dump"
-    if (Test-Path -LiteralPath $checkpoint) {
-      $done = @(Get-Content -LiteralPath $checkpoint)
-      if (!$Resume -and $Action -eq 'Deploy') { throw 'Revise el registro y use -Resume.' }
+    $done = @(Assert-ReleaseState $checkpoint $id $backend ([bool]$Resume))
+    if ($Action -eq 'Verify') {
+      $required = if ($backend) { 9 } else { 3 }
+      if ($done.Count -ne $required) { throw 'Publicación incompleta para este paquete.' }
     }
+    if ($backend -and $done.Count -ge 3) { Assert-BackupEvidence $backup $id }
+    if ($RecoveryRevision -and (!$backend -or ($Action -ne 'Verify' -and (!$Resume -or $done.Count -lt 5)))) {
+      throw 'Solo se admite una revisión corregida al verificar o reanudar después del cambio de tráfico.'
+    }
+    if ($done.Count -and !$Resume -and $Action -eq 'Deploy') { throw 'Ya existe un registro. Revíselo antes de reanudar.' }
+    $origins = @(Invoke-WebRelease 'origins' | ConvertFrom-Json | ForEach-Object { $_ })
+    if ($origins.Count -ne 3) { throw 'Faltan orígenes de publicación.' }
     if ($backend) {
       $suffix = $releaseTag + '-' + $id.Substring(0,12).ToLowerInvariant()
       $revision = "$service-$suffix"
-      $image = $meta.image
-      if ($image -notmatch '^us-east4-docker\.pkg\.dev/contractor-erp-517818/erp-docker/contractor-erp-api:[\w.-]+$') {
-        throw 'Imagen no permitida.'
+      if ($RecoveryRevision) {
+        $revision = Get-CorrectedRevision $revision $RecoveryRevision
       }
+      $image = $meta.image
+      if ($image -cnotmatch ('^' + [regex]::Escape($target.registry + ':' + $version + '-') + '[0-9]{14}-[a-f0-9]{8}$') -or
+          $meta.manifestDigest -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Imagen o manifiesto de publicación no permitido.' }
+      $expectedImage = $target.registry + '@' + $meta.manifestDigest
+      if ($Action -eq 'Verify') { & (Join-Path $api 'scripts\Assert-LocalDocker.ps1') }
+      Assert-DockerImage $image
     }
   }
   function Assert-RevisionCredentials {
@@ -361,14 +411,17 @@ try {
     if ($LASTEXITCODE) { throw 'No se pudieron comprobar los secretos de la revision.' }
     $containers = @(($result | ConvertFrom-Json).spec.containers)
     if ($containers.Count -ne 1) { throw 'Se esperaba un unico contenedor.' }
-    foreach ($field in @('DB_USERNAME','DB_PASSWORD')) {
-      $entries = @($containers[0].env | Where-Object { $_.name -ceq $field })
-      $expected = if ($field -eq 'DB_USERNAME') { "$credentialPrefix-user" } else { "$credentialPrefix-password" }
-      if ($entries.Count -ne 1 -or $entries[0].valueFrom.secretKeyRef.name -cne $expected -or
-          $entries[0].valueFrom.secretKeyRef.key -ne '1') {
-        throw 'La revision no tiene las referencias privadas esperadas.'
-      }
-    }
+    Assert-ReleaseImage $containers[0].image $expectedImage
+    Assert-ReleaseOrigins $containers[0] $origins
+    $floor = @($containers[0].env | Where-Object { $_.name -ceq 'ERP_MIN_CLIENT_VERSION' })
+    if ($floor.Count -ne 1 -or $floor[0].value -cne $minimumClient) { throw 'Versión mínima de cliente incorrecta.' }
+    Invoke-WriterCheck 'candidate'
+  }
+  function Invoke-WriterCheck([string]$Mode) {
+    if ((Get-FileHash -LiteralPath (Join-Path $Release 'sha256.json')).Hash -cne $id) { throw 'Cambió el paquete.' }
+    $name = if ($backend) { $revision } else { 'web' }
+    & node (Join-Path $api 'scripts/release-credentials.cjs') $Mode $id $name
+    if ($LASTEXITCODE) { throw 'No se pudo verificar la credencial de la API.' }
   }
   function Assert-ActiveRevision {
     $result = & gcloud.cmd run services describe $service --project=$project --region=$region '--format=json(status.latestReadyRevisionName,status.latestCreatedRevisionName,status.traffic,status.conditions)'
@@ -383,45 +436,69 @@ try {
     }
   }
   function Test-ApiAccess {
-    $env:ERP_API_DIR = $api
-    try {
-      node (Join-Path $web 'scripts\release.mjs') api
-      if ($LASTEXITCODE) { throw 'Fallo la comprobacion HTTP de la API.' }
-    } finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+    Invoke-WebRelease 'api'
   }
   if ($Action -eq 'Verify') {
+    if (!$Simulate) { & (Join-Path $api 'scripts\Assert-PrivateBackup.ps1') -CheckConfig }
     if ($backend) { Invoke-ReleaseStep 'Comprobar revision activa y trafico' $api { Assert-RevisionCredentials; Assert-ActiveRevision } }
     Invoke-ReleaseStep 'Esquema, permisos y documentos actuales' $api {
-      node scripts/production.cjs inspect (node -p "require('./dist/database/release-schema').current.length")
+      node scripts/production.cjs inspect $apiPackage.version
     }
     Invoke-ReleaseStep 'API, CORS Windows, SPA, hashes y manifiesto activo' $web {
-      $env:ERP_API_DIR = $api
-      try { node scripts/release.mjs live $Release }
-      finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+      Invoke-WebRelease 'live' $Release
+    }
+    Invoke-ReleaseStep 'Referencias y consumo de versiones' $api {
+      if ($backend) { Invoke-WriterCheck 'verify' } else { Invoke-WriterCheck 'web' }
     }
     return
   }
-  function Invoke-Checkpoint([string]$label, [string]$directory, [scriptblock]$run) {
-    if ($done -contains $label) { Write-ReleaseEvent "Completado $label"; return }
-    Invoke-ReleaseStep $label $directory $run
-    if (!$Simulate) { Add-Content -LiteralPath $checkpoint -Value $label }
-  }
   if (!$Simulate) {
-    $confirmation = "PUBLICAR $version EN PRODUCCION"
-    if ((Read-Host "Destino: PRODUCCION. Version: $version. Para autorizar, escriba exactamente: $confirmation") -cne $confirmation) {
-      throw 'Cancelado. Producción no fue modificada.'
-    }
     foreach ($tool in @('docker', 'gcloud.cmd', 'npx.cmd')) { Get-Command $tool | Out-Null }
-    Write-ReleaseEvent 'Verificar cierres y operaciones críticas en la versión de escritorio instalada'
+    Write-ReleaseEvent 'Avisar del mantenimiento y preparar la vía de descarga manual verificada'
     npx.cmd --offline --yes wrangler@4.173.1 --version
     if ($LASTEXITCODE) { throw 'Falta Wrangler 4.173.1 en caché.' }
   }
   Invoke-ReleaseStep 'Integridad, firma y código fuente' $web {
-    $env:ERP_API_DIR = $api
-    try {
-      if ($done -contains 'Activar') { node scripts/release.mjs staged $Release }
-      else { node scripts/release.mjs ready $Release }
-    } finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+    $phase = if ($done -contains 'Activar') { 'staged' } else { 'ready' }
+    Invoke-WebRelease $phase $Release
+  }
+  if (!$Simulate) {
+    if (!(Test-Path -LiteralPath (Join-Path $api 'dist/database/release-schema.js'))) {
+      throw 'Compile primero la API local con npm run build.'
+    }
+    if ($backend -and $done.Count -lt 3) {
+      $restoreImages = @(& docker image ls --format '{{.Repository}}:{{.Tag}}' | Where-Object { $_ -cmatch '^postgres:1[5-8]-alpine$' })
+      if ($LASTEXITCODE -or !$restoreImages.Count) { throw 'Falta la imagen local de PostgreSQL para restaurar el respaldo.' }
+    }
+    $confirmation = "PUBLICAR $version EN PRODUCCION"
+    Write-Host "Paquete $id. Etapas completadas: $($done.Count)."
+    Write-Host 'Coste mensual desconocido. Revisar facturación por servicio, almacenamiento de imágenes, operaciones y tráfico.'
+    if ($backend -and $done.Count -lt 2) {
+      Write-Host 'Una versión adicional puede superar seis, incluidas las deshabilitadas. Transición inicial prevista de ocho a nueve. Con una anterior retenida, de seis a siete.'
+    }
+    if ((Read-Host "Destino: PRODUCCIÓN. Para autorizar, escriba exactamente: $confirmation") -cne $confirmation) {
+      throw 'Cancelado. Producción no fue modificada.'
+    }
+    & (Join-Path $api 'scripts\Assert-PrivateBackup.ps1') -CheckConfig
+    if (!$backend) { Invoke-WriterCheck 'web' }
+    if ($backend) {
+      $template = & gcloud.cmd run services describe $service --project=$project --region=$region '--format=json(spec.template.spec.containers)'
+      if ($LASTEXITCODE) { throw 'No se pudo comprobar la configuración futura de CORS.' }
+      $containers = @(($template | ConvertFrom-Json).spec.template.spec.containers)
+      if ($containers.Count -ne 1) { throw 'Se esperaba un único contenedor de API.' }
+      Assert-ReleaseOrigins $containers[0] $origins
+      if ($done.Count -lt 2) { Invoke-WriterCheck 'preflight' }
+      if ($Resume -and $done.Count -ge 2) {
+        if ($done.Count -eq 3) { Invoke-WriterCheck 'resume' }
+        Invoke-ReleaseStep 'Comprobar estado efectivo antes de reanudar' $api {
+          if ($done.Count -ge 6) { node scripts/production.cjs inspect $apiPackage.version }
+          elseif ($done.Count -ge 3) { node scripts/production.cjs locked $backup }
+          else { node scripts/production.cjs origin $backup }
+        }
+      }
+      if ($done.Count -ge 4) { Assert-RevisionCredentials }
+      if ($done.Count -ge 5) { Assert-ActiveRevision; Test-ApiAccess }
+    }
   }
   if ($backend) {
     Invoke-Checkpoint 'Imagen' $api { docker push $image }
@@ -433,70 +510,64 @@ try {
         $_ -cmatch ('^' + [regex]::Escape($repository) + '@sha256:[a-f0-9]{64}$')
       })
       if ($references.Count -ne 1) { throw 'Se necesita una referencia inmutable de la imagen publicada.' }
-      $pinned = $references[0]
-      foreach ($secret in @("$credentialPrefix-user","$credentialPrefix-password")) {
-        $state = & gcloud.cmd secrets versions describe 1 --secret=$secret --project=$project '--format=value(state)'
-        if ($LASTEXITCODE -or $state -ne 'ENABLED') { throw 'Faltan las referencias privadas de la nueva revision.' }
+      if ($references[0] -cnotin @($expectedImage, ($repository + '@' + $meta.id))) {
+        throw 'La referencia publicada no corresponde al índice ni al manifiesto del paquete.'
+      }
+      $pinned = $expectedImage
+    }
+    Invoke-Checkpoint 'Credencial API' $api { Invoke-WriterCheck 'issue' }
+    if (!$Simulate -and $done.Count -lt 4) {
+      if ($done.Count -lt 3) { Invoke-WriterCheck 'resume' }
+      $writer = Get-Content -Raw -LiteralPath (Join-Path $logs "private\$id.writer.json") | ConvertFrom-Json
+      $login = 'erp_api_v' + $version.Replace('.', '_')
+      if ($writer.id -cne $id -or $writer.login -cne $login -or $writer.key -cnotmatch '^[1-9][0-9]*$') {
+        throw 'Identidad o versión inválida.'
       }
     }
     Invoke-Checkpoint 'Bloqueo permanente del acceso antiguo, respaldo y migracion' $api {
       node scripts/production.cjs migrate $backup AUTHORIZED-MAINTENANCE
+      if ($LASTEXITCODE) { throw 'No se completó la migración.' }
+      Save-BackupEvidence $backup $id
     }
     Invoke-Checkpoint 'Cloud Run sin trafico y con acceso de lectura' $api {
-      # The 0.2.1 revision uses a literal DB_USERNAME. Remove it before setting the secret in this same revision.
-      gcloud.cmd run deploy $service --project=$project --region=$region --image=$pinned --revision-suffix=$suffix --no-traffic --remove-env-vars=DB_USERNAME "--update-secrets=DB_USERNAME=$credentialPrefix-user:1,DB_PASSWORD=$credentialPrefix-password:1" --quiet
+      $remove = @()
+      if ($previousApi -eq '0.2.2') { $remove += '--remove-secrets=DB_USERNAME,ADMIN_PASSWORD' }
+      gcloud.cmd run deploy $service --project=$project --region=$region --image=$pinned --revision-suffix=$suffix --no-traffic @remove "--update-secrets=DB_PASSWORD=erp-api-writer-password:$($writer.key)" "--update-env-vars=DB_USERNAME=$login,ERP_MIN_CLIENT_VERSION=$minimumClient" --quiet
     }
     Invoke-Checkpoint 'Activar el 100 por ciento del trafico en la revision nueva' $api {
       Assert-RevisionCredentials
       gcloud.cmd run services update-traffic $service --project=$project --region=$region "--to-revisions=$revision=100" --quiet
     }
-    Invoke-ReleaseStep 'Comprobar revision activa, trafico y API antes de permitir escrituras' $api {
-      Assert-RevisionCredentials
-      Assert-ActiveRevision
-      Test-ApiAccess
-    }
     Invoke-Checkpoint 'Habilitar escrituras solo para la revision nueva' $api {
       Assert-RevisionCredentials
       Assert-ActiveRevision
+      Assert-BackupEvidence $backup $id
+      # The verified image must actively reject unsupported and unversioned traffic.
+      Test-ApiAccess
       node scripts/production.cjs activate $backup VERIFIED-REVISION
     }
   }
   Invoke-ReleaseStep 'Verificar API' $api {
-    node scripts/production.cjs inspect (node -p "require('./dist/database/release-schema').current.length")
+    node scripts/production.cjs inspect $apiPackage.version
     if ($LASTEXITCODE) { throw 'Revisar esquema y permisos.' }
     Test-ApiAccess
   }
-  function Assert-UploadPackage([string]$phase) {
-    $previousApiDirectory = $env:ERP_API_DIR
-    Push-Location $web
-    try {
-      $env:ERP_API_DIR = $api
-      node scripts/release.mjs $phase $Release
-      if ($LASTEXITCODE) { throw 'Paquete inseguro. Publicacion bloqueada.' }
-    } finally {
-      $env:ERP_API_DIR = $previousApiDirectory
-      Pop-Location
-    }
-  }
   Invoke-Checkpoint 'Web e instaladores con manifiesto anterior' $Release {
-    Assert-UploadPackage 'ready'
+    Invoke-WebRelease 'ready' $Release
     npx.cmd --offline --yes wrangler@4.173.1 deploy --config wrangler.json
   }
   Invoke-Checkpoint 'Activar' $web {
-    $env:ERP_API_DIR = $api
-    try { node scripts/release.mjs enable-manifest $Release }
-    finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+    Invoke-WebRelease 'enable-manifest' $Release
   }
   Invoke-Checkpoint 'Manifiesto final' $Release {
-    Assert-UploadPackage 'staged'
+    Invoke-WebRelease 'staged' $Release
     npx.cmd --offline --yes wrangler@4.173.1 deploy --config wrangler.json
   }
   Invoke-ReleaseStep 'Verificar publicación completa' $web {
-    $env:ERP_API_DIR = $api
-    try { node scripts/release.mjs live $Release }
-    finally { Remove-Item Env:ERP_API_DIR -ErrorAction SilentlyContinue }
+    Invoke-WebRelease 'live' $Release
   }
 } finally {
+  $env:ERP_API_DIR = $originalApiDir
   if ($locked) { $publishMutex.ReleaseMutex() }
   if ($publishMutex) { $publishMutex.Dispose() }
 }

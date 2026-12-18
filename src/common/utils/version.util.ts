@@ -11,7 +11,7 @@ export function parseExpectedVersion(input: unknown): number {
   return version;
 }
 
-function versionConflict(): never {
+export function versionConflict(): never {
   throw new ConflictException({
     statusCode: 409,
     error: 'Conflict',

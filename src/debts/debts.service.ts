@@ -1,3 +1,4 @@
+import { checkVersion } from '../common/utils/version.util';
 import {
   ConflictException,
   HttpException,
@@ -102,7 +103,18 @@ export class DebtsService {
         if (!debt)
           throw new NotFoundException(`Debt with id "${id}" not found`);
 
-        const { provider, account_number, paid_at, ...changes } = dto;
+        const {
+          provider,
+          account_number,
+          paid_at,
+          expected_updated_at,
+          ...changes
+        } = dto;
+        if (expected_updated_at)
+          checkVersion(
+            debt.updated_at.getTime(),
+            Date.parse(expected_updated_at),
+          );
         const previousPayment = debt.is_paid ? debt.paid_at : null;
         repository.merge(debt, changes);
         if (provider !== undefined) debt.provider = normalize(provider);

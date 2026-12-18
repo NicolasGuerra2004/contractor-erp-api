@@ -1,143 +1,57 @@
 # Contractor ERP API
 
-API backend de un ERP para contratistas de construcción. Administra clientes, proyectos, materiales y documentos de compra, facturas, deudas, reportes y archivos asociados a proyectos.
+NestJS and TypeORM API for a Chilean contractor. PostgreSQL holds clients, folios, budgets, purchases, invoices, expenses and payment plans. The browser and Windows client use the same REST API under `/api/v1`.
 
-## Stack tecnológico
+## Local development
 
-- NestJS y TypeScript para la API modular.
-- TypeORM y PostgreSQL para persistencia y migraciones.
-- JWT para autenticación y autorización.
-- Multer para carga de archivos.
-- Swagger para documentación interactiva.
-- Docker y Docker Compose para construir la aplicación y ejecutar PostgreSQL.
+Use Node.js 24, npm 11 and PostgreSQL 16. The operator scripts expect Windows PowerShell 5.1 or later, Docker Desktop in Linux mode and sibling checkouts named `contractor-erp-api` and `contractor-erp-frontend`.
 
-## Arquitectura
+1. Run `npm ci` in each checkout. For the API alone, only this repository is required.
+2. Create a local `.env` from `.env.example` if one is missing. Replace all demo values before first use. Set local database credentials, a random `JWT_SECRET` of at least 32 characters, and a unique initial admin email and password. The first startup with an empty users table creates the administrator. Later changes to the template do not update existing users.
+3. For a new local environment, run `docker compose up -d db`. Wait for PostgreSQL to be ready. Existing volumes retain their original credentials. The database port must bind only to loopback.
+4. Run `npm run migration:run` against the intended **local** database, then `npm run start:dev`. The API listens on port 3000 by default. Swagger is available at `/api/docs` when enabled outside production.
 
-El código de aplicación se organiza en módulos de dominio:
+For both applications on Windows, use `./Start-Local.ps1 -CheckOnly` to validate the environment. Then use `./Start-Local.ps1` to select an existing local database, apply pending migrations and start both services. This command requires a previously created Compose container. Never use production credentials for local work.
 
-- `auth`: autenticación, usuarios y autorización por roles.
-- `clients`: administración de clientes.
-- `projects`: proyectos, presupuestos y partidas.
-- `materials`: documentos de compra y asignación de materiales a proyectos.
-- `invoices`: facturas, cuotas, pagos y notas de crédito.
-- `debts`: deudas y servicios.
-- `reports`: resúmenes financieros, cobranza e impuestos.
-- `files`: carga y descarga de documentos.
-- `common`: utilidades, DTOs y componentes compartidos.
+## Boundaries and data contracts
 
-## Requisitos
+- `src/config` validates environment settings, TLS and local isolation. TypeORM synchronization is disabled. Keep released migrations immutable and add new migrations for schema changes.
+- `src/auth` handles JWTs, roles and session versions. Use a bearer token for protected routes. Changing a password invalidates earlier sessions.
+- `src/projects` owns budget lines, orders, related folios, payment plans and administrative closure. `src/invoices`, `src/materials` and `src/debts` handle financial records. Writes check the expected version within the existing transaction. A stale version returns HTTP 409 with `VERSION_CONFLICT`.
+- Omit unchanged PATCH properties. Required fields reject null. Nullable fields follow their DTO rules. For example, empty provider and account values can clear those fields on a debt. Versioned attachments use the version in the query string.
+- `src/files` checks content, storage references and permissions. Development uses `static/uploads`. Production requires private B2 storage and verified PostgreSQL TLS. Set `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION`, `B2_KEY_ID` and `B2_APPLICATION_KEY` only in protected runtime configuration.
+- `src/reports` produces dashboard, collections and notification queries. `GET /api/v1/reports/dashboard?period=YYYY-MM` groups invoices by issue date, payments by payment date, purchases by document date and debts by period. Cancelled invoices and drafts do not count as issued. Credit notes affect IVA in the note month. Collections use the Santiago civil date. Amounts are integer CLP and business dates use `YYYY-MM-DD`.
+- Preserve wire names, stored enum values and Spanish customer-facing terms. Keep internal code and test names in English.
 
-- Node.js 22 o superior y npm.
-- Docker con Docker Compose.
+## Local invoice and alert workflow
 
-## Instalación y ejecución local
+The primary release coordinator admits the exact 0.2.2 schema and applies InvoiceWorkflow and AlertPreferences together. Run `./Publish-ERP.ps1 -Action Prepare -Isolated` to rehearse on disposable local PostgreSQL without deployment credentials or signing. See PUBLICACION.md for recovery and compatibility gates.
 
-1. Instala las dependencias:
+- `InvoiceWorkflow1797380000000` replaces active installment uniqueness with lookup indexes. The global SII constraint remains. The client default is copied on project creation. Existing project flags are nullable, and existing order references are preserved. New links use the unique project and order number pair. Rollback stops for shared active installments or stored order choices.
+- `AlertPreferences1797390000000` adds user preferences, occurrence counters and transactionally updated change counters. A rollback stops if preferences exist. Restore the corresponding backup when incompatible data must be preserved.
+- Use `PATCH /projects/:id` with only `status` and `expected_version` for ordinary transitions. Closing as PAID requires COMPLETED, explicit completion confirmation, settled issued invoices, available PDFs and any required order links. Send the returned `billing_revision` to detect changes in the issued invoices. A nonzero signed difference of at most 1,000 CLP requires `adjustment_confirmation` with the exact difference and a reason. An exact close omits this field.
+- A new, moved or repriced invoice that would exceed the gross budget returns 409 with code `BILLING_EXCESS`. After explicit review, retry with the returned `calculation` as `excess_confirmation`. A changed calculation needs a fresh approval. Older clients cannot approve excesses or create free-text order links. Existing unrelated edits remain possible. The new UI expects a migrated API. Updated debt and client editors also send the original `updated_at` as `expected_updated_at` on PATCH.
+- `GET /reports/notifications?details=1` returns current occurrences and the caller's preference. `PATCH /reports/notifications` accepts only `occurrence` and `state` (`seen`, `hidden` or `active`). The validated JWT determines ownership. `GET /reports/changes` returns resource revisions, the caller's personal revision and the Santiago day. No preference changes an accounting record.
 
-   ```bash
-   npm install
-   ```
+For a second operator an administrator can use the existing authenticated `POST /api/v1/auth/register` with `email`, `full_name` and a unique password of 8–50 characters containing uppercase, lowercase and a digit. Omit `roles` for the default `user` role, which covers daily operations. The response includes a token for the new user. Keep it out of logs and sign in separately on the second device.
 
-2. Crea el archivo local de variables de entorno a partir del ejemplo:
+## Verification
 
-   ```bash
-   cp .env.example .env
-   ```
-
-   En Windows, también puedes copiar `.env.example` manualmente como `.env`. Actualiza los valores de ejemplo antes de usar la aplicación fuera de un entorno local.
-
-3. Levanta PostgreSQL:
-
-   ```bash
-   docker compose up -d
-   ```
-
-4. Ejecuta las migraciones:
-
-   ```bash
-   npm run migration:run
-   ```
-
-5. Inicia el servidor en modo desarrollo:
-
-   ```bash
-   npm run start:dev
-   ```
-
-La API estará disponible en `http://localhost:3000`. Las variables de conexión de PostgreSQL deben coincidir con las configuradas en `.env`.
-
-## Administrador inicial
-
-Al iniciar la aplicación, se crea un administrador cuando la tabla de usuarios está vacía. La cuenta toma sus valores de `ADMIN_NAME`, `ADMIN_EMAIL` y `ADMIN_PASSWORD`. Con los valores locales de `.env.example`, las credenciales de demostración son `admin@example.com` y `ChangeMe123!`. Cambia la contraseña antes de utilizar cualquier entorno compartido o desplegado.
-
-## Swagger
-
-En desarrollo, abre [http://localhost:3000/api/docs](http://localhost:3000/api/docs). `SWAGGER_ENABLED` controla la documentación en desarrollo y pruebas. En producción, Swagger permanece desactivado.
-
-La aplicación exige al menos 32 caracteres para `JWT_SECRET` y entre 6 y 50 para `ADMIN_PASSWORD`. En producción rechaza los valores de ejemplo. El esquema se actualiza exclusivamente con migraciones en todos los entornos. Consulta [la configuración de TLS, las comprobaciones de migración y el inventario de archivos](./BACKEND_FINAL.md).
-
-## Integración con el frontend
-
-Las rutas usan el prefijo `/api/v1`. Envía el JWT como `Authorization: Bearer <token>` en las rutas protegidas. El límite por IP y ruta es de 100 solicitudes por minuto. Para `POST /auth/login` es de 5 por minuto.
-
-- `PATCH /auth/change-password` recibe `currentPassword` de 6 a 50 caracteres y `newPassword` de 8 a 50.
-- `POST /files/invoices/{id}?expected_version=1` recibe un archivo en el campo `file` de un formulario `multipart/form-data`. Usa la versión de la factura que estás editando. Consulta el [contrato de React](./BACKEND_FINAL_FRONTEND_CONTRACT.md) para versiones, borradores, gastos y compras.
-- En un `PATCH`, omite los campos que deban conservar su valor. Los campos obligatorios rechazan `null`. En deudas, `null` y las cadenas vacías permiten borrar `provider` y `account_number`.
-
-### Dashboard mensual
-
-`GET /api/v1/reports/dashboard?period=2026-12` requiere un período con formato `YYYY-MM`. Los montos se expresan en pesos enteros y las fechas de calendario en `YYYY-MM-DD`.
-
-| Campo | Criterio |
-| --- | --- |
-| `projects` | Conteo actual de proyectos por estado, incluidos los estados sin registros. |
-| `billing` | Solo se incluyen facturas con SII. `issued_net` y `issued_total` usan la fecha de emisión y excluyen facturas anuladas. `paid_net` y `paid_total` usan la fecha de pago de facturas pagadas, aunque se hayan emitido antes. |
-| `purchases` | Documentos del mes por fecha de compra, con neto, bruto e IVA acreditable. |
-| `debts` | Cantidad y monto de gastos pagados y pendientes según el período de la deuda. |
-| `collections` | Saldos pendientes y vencidos a la fecha actual en Santiago, con desglose neto e IVA. Una factura que vence hoy sigue al día. |
-| `tax_balance` | Mismo cálculo de IVA estimado que `/reports/tax`. Las notas de crédito se descuentan en el mes de la nota. |
-
-## Pruebas y compilación
-
-Ejecuta la suite de pruebas unitarias con:
-
-```bash
-npm test
-```
-
-Ejecuta `npm run test:e2e` con PostgreSQL disponible. La suite usa las credenciales de conexión de `.env` y requiere permiso para crear una base temporal en el servidor. Aplica las migraciones en esa base y la elimina al terminar.
-
-Para compilar la aplicación:
-
-```bash
-npm run build
-```
-
-### Migración y smoke local 0.2.2
-
-La migración 0.2.2 agrega el historial de ajustes de cierre y los identificadores de folios adicionales. Su reversión se rechaza mientras exista algún ajuste o folio adicional, para evitar pérdida de datos.
-
-El smoke crea una base y un rol aleatorios en PostgreSQL local, aplica y verifica las migraciones, y usa almacenamiento local. Requiere que `.env` apunte a `localhost`, `127.0.0.1` o `::1` y que el usuario de PostgreSQL pueda crear bases y roles:
+Run from the API root. Use a local, isolated Docker engine for the database tasks. They create synthetic databases and temporary roles. The smoke test retains synthetic dumps under `qa.local`.
 
 ```powershell
+npm run lint
+node node_modules/typescript/bin/tsc --noEmit --incremental false
 npm run build
-node test/smoke-local.cjs
+node test/run-local.cjs
+node test/run-local.cjs smoke
+node test/telegram-local.cjs
+./test/Test-Revision.ps1
+./test/Test-Recovery.ps1
 ```
 
-Para probar también las protecciones de respaldo y reversión segura:
+The backend uses Oxlint with type awareness and Prettier. The Jest runner covers unit, migration, file, authorization and concurrency tests. The Telegram test exercises database reservations without sending messages. See [operator instructions](PUBLICACION.md) and [Telegram boundaries](TELEGRAM.md).
 
-```powershell
-$env:ERP_RESTORE_TEST = '1'
-node test/smoke-local.cjs
-Remove-Item Env:ERP_RESTORE_TEST
-```
+## Release integrity
 
-No ejecutes estas pruebas con una conexión de producción.
-
-## Docker y producción
-
-Construye la imagen desde la raíz del backend con `docker build --platform linux/amd64 -t contractor-erp-api .`. La imagen ejecuta NestJS como usuario sin privilegios y escucha en `0.0.0.0` con el puerto de `PORT` (8080 por defecto en Docker).
-
-El desarrollo usa `static/uploads`. En producción se exige PostgreSQL con TLS verificado y un bucket privado de Backblaze B2. La API mantiene las mismas rutas autenticadas de archivos. El comando `npm run migration:run:prod` ejecuta las migraciones compiladas en un proceso separado.
-
-Consulta la [guía de despliegue en Cloud Run y el informe de verificación](./DESPLIEGUE_CLOUD_RUN.md) para preparar secretos, documentos existentes, migraciones y publicación.
+Git stores text as LF. PowerShell files use UTF-8 with a BOM for Windows PowerShell. Preserve binary files and lockfiles. The release tool hashes file bytes from both working trees, including non-ignored untracked files. Compare its `source` output before packaging and after a clean checkout. Old manifests describe their original bytes and toolchain. Never edit them to match a later checkout.

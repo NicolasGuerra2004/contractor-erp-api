@@ -324,7 +324,7 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
     const { body } = await create([header, line]).expect(201);
     expect(
       (await get(prefix + 'projects/' + body.id).expect(200)).body.details.map(
-        (x) => x.item_number,
+        (x: { item_number: string }) => x.item_number,
       ),
     ).toEqual(['1', '1.10']);
     expect(
@@ -350,7 +350,7 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
       });
     const alerts = async () =>
       (await get(prefix + 'reports/notifications').expect(200)).body.filter(
-        (a) => a.id === id,
+        (a: { id: string }) => a.id === id,
       );
     await patch('projects/' + id, {
       status: 'COMPLETED',
@@ -458,4 +458,127 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
     }).expect(200);
     expect(await alerts()).toMatchObject([{ kind: 'overdue' }]);
   }, 20000);
+  it('uses two order PDFs and three invoices for one payment without multiplying the budget', async () => {
+    const post = (path: string) =>
+      api.post(prefix + path).set('Authorization', auth);
+    const patch = (path: string, data: object) =>
+      api
+        .patch(prefix + path)
+        .set('Authorization', auth)
+        .send(data);
+    const net = 840336;
+    const { body: p } = await post('projects')
+      .send({
+        client_id: clientId,
+        sheet: sheet++,
+        title: 'Single payment',
+        requires_order: true,
+        date: '2026-11-01',
+        total_net: net,
+        details: [
+          {
+            item_number: 1,
+            description: 'Work',
+            quantity: 1,
+            unit_price: net,
+            total: net,
+          },
+        ],
+      })
+      .expect(201);
+    const path = 'projects/' + p.id;
+    await patch(path, { expected_version: 1, status: 'COMPLETED' }).expect(200);
+    const close = {
+      expected_version: 2,
+      status: 'PAID',
+      work_completed_confirmation: true,
+    };
+    const base = {
+      project_id: p.id,
+      issue_date: '2026-11-01',
+      sii_number: 8300,
+      net_amount: 504202,
+      iva_amount: 95798,
+      total_amount: 600000,
+    };
+    await post('invoices').send(base).expect(400);
+    await post('invoices')
+      .send({ ...base, sii_number: null })
+      .expect(201);
+    for (const number of ['ONE', 'TWO'])
+      await post('files/orders/' + p.id)
+        .field('number', number)
+        .field('date', '2026-11-01')
+        .attach('file', pdf, 'order.pdf')
+        .expect(201);
+    const other = await project();
+    await post('invoices')
+      .send({ ...base, project_id: other, purchase_order_number: 'ONE' })
+      .expect(400);
+    const input = { ...base, purchase_order_number: 'ONE', status: 'PAID' };
+    const issue = (data: object) => post('invoices').send(data).expect(201);
+    const small = {
+      ...input,
+      net_amount: 168067,
+      iva_amount: 31933,
+      total_amount: 200000,
+    };
+    const [a, b, c] = await Promise.all([
+      issue(input),
+      issue({ ...small, sii_number: 8301 }),
+      issue({
+        ...small,
+        purchase_order_number: 'TWO',
+        sii_number: 8302,
+        status: 'PENDING',
+      }),
+    ]);
+    const read = async () => (await get(prefix + path).expect(200)).body;
+    expect((await read()).progress).toMatchObject({
+      gross: 1000000,
+      invoiced: 1000000,
+      paid: 800000,
+      pending_invoice: 0,
+      pending_payment: 200000,
+      can_close: false,
+    });
+    const billing = (await get(prefix + 'reports/projects/' + p.id)).body
+      .billing;
+    expect(billing).toMatchObject({
+      invoiced_total: 1000000,
+      paid_total: 800000,
+      pending_collection: 200000,
+    });
+    expect(
+      (await get(prefix + 'projects?order=DESC&search=' + p.sheet)).body.data[0]
+        .billing,
+    ).toMatchObject({ gross: 1000000, invoiced: 1000000, paid: 800000 });
+    await patch(path, close).expect(400);
+    for (const item of [a, b, c])
+      await post('files/invoices/' + item.body.id)
+        .query({ expected_version: 1 })
+        .attach('file', pdf, 'invoice.pdf')
+        .expect(201);
+    await patch(path, close).expect(400);
+    const stale = (await read()).billing_revision;
+    await patch('invoices/' + c.body.id, {
+      expected_version: 2,
+      status: 'PAID',
+    }).expect(200);
+    await patch(path, { ...close, billing_revision: stale }).expect(409);
+    const current = await read();
+    expect(current.progress.can_close).toBe(true);
+    await patch(path, {
+      ...close,
+      billing_revision: current.billing_revision,
+    }).expect(200);
+    expect(await read()).toMatchObject({
+      status: 'PAID',
+      active_closure_adjustment: null,
+      progress: { pending_payment: 0, paid: 1000000 },
+    });
+    expect(
+      await db.query('SELECT status,version FROM projects WHERE id=$1', [p.id]),
+    ).toEqual([{ status: 'PAID', version: 3 }]);
+  }, 15000);
 });

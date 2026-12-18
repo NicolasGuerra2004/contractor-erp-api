@@ -1,6 +1,17 @@
 {
-  "previousVersion": "0.2.1",
+  "previousVersion": "0.2.2",
+  "targetVersion": "0.2.3",
+  "minimumClientVersion": "0.2.3",
+  "previousPackage": "f4de504f1c0ad28852e472ec38a007e3f93adfe1f050c305765535643e91d4b5",
+  "previousApiImage": {
+    "index": "sha256:f6a3311a75b15d6e2788f2a4c7c395377e2414fe6940a5d8c4f42148926c28aa",
+    "linuxAmd64": "sha256:c01261563866b889d95656526dd3058594971f424a2598d4527568b87adb5ebb"
+  },
   "previousInstaller": {
+    "filename": "contractor-erp-0.2.2-x64.exe",
+    "sha256": "c618a053a72cfd2854999dc3142685f819313191f68835a0c345686e53ddb665"
+  },
+  "intermediateInstaller": {
     "filename": "contractor-erp-0.2.1-x64.exe",
     "sha256": "6d59b5ff66484b4d4a28066d7b7f542d585f05e4a54031f93e0631be891275cf"
   },

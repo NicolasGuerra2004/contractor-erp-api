@@ -609,7 +609,7 @@ describe('Final business rules (e2e)', () => {
       is_draft: true,
       status: 'PENDING',
     });
-    await post('invoices', data).expect(409);
+    await post('invoices', data).expect(201);
     for (const fields of invalid)
       await patch(path, { ...fields, expected_version: 1 }).expect(400);
     await expect(
@@ -649,7 +649,7 @@ describe('Final business rules (e2e)', () => {
 
     const edited = await patch(path, {
       expected_version: 1,
-      purchase_order_number: 'OC',
+      reference_text: 'Draft',
     }).expect(200);
     expect(edited.body.is_draft).toBe(true);
     const issued = await patch(path, {
@@ -697,6 +697,7 @@ describe('Final business rules (e2e)', () => {
       net_amount: 200,
       iva_amount: 38,
       total_amount: 238,
+      excess_confirmation: { project_id, budget: 119, previous: 0, total: 238 },
     }).expect(200);
     expect((await tax()).iva_debit).toBe(38);
     expect((await dashboard('2023-03')).billing.paid_total).toBe(238);
@@ -1188,6 +1189,14 @@ describe('Final business rules (e2e)', () => {
         net_amount: 10000,
         iva_amount: 1900 - difference,
         total_amount: 11900 - difference,
+        ...(difference < 0 && {
+          excess_confirmation: {
+            project_id: row.id,
+            budget: 11900,
+            previous: 0,
+            total: 11900 - difference,
+          },
+        }),
       });
       const upload = await api
         .post(prefix + 'files/invoices/' + invoice.id)
@@ -1387,7 +1396,6 @@ describe('Final business rules (e2e)', () => {
           days: null,
           installment: 3,
         }),
-        expect.objectContaining({ kind: 'missing_order' }),
       ]),
     );
     await patch('invoices/' + draft.id, {
@@ -1396,12 +1404,279 @@ describe('Final business rules (e2e)', () => {
     }).expect(200);
     const kinds = (await alerts()).map((a: { kind: string }) => a.kind);
     expect(kinds.sort((a: string, b: string) => a.localeCompare(b))).toEqual([
-      'missing_order',
       'missing_pdf',
       'overdue',
-      'partial',
       'plan_soon',
       'plan_undated',
     ]);
+  });
+  it('persists operational completion independently of financial closure, including required orders', async () => {
+    await patch('clients/' + clientId, { requires_order: true }).expect(200);
+    const data = {
+      ...projectData(),
+      total_net: 780000,
+      details: [
+        { ...projectData().details[0], unit_price: 780000, total: 780000 },
+      ],
+    };
+    const p = await create('projects', data);
+    await patch('clients/' + clientId, { requires_order: false }).expect(200);
+    const alerts = async () =>
+      (await get('reports/notifications?details=1')).body.filter(
+        (a: { id: string }) => a.id === p.id,
+      );
+    const path = 'projects/' + p.id;
+    const result = await patch(path, {
+      status: 'COMPLETED',
+      expected_version: 1,
+    }).expect(200);
+    expect(result.body).toMatchObject({
+      requires_order: true,
+      status: 'COMPLETED',
+      version: 2,
+      progress: { paid: 0, pending_invoice: 928200, pending_payment: 0 },
+    });
+    expect(
+      await db.query('SELECT status,version FROM projects WHERE id=$1', [p.id]),
+    ).toEqual([{ status: 'COMPLETED', version: 2 }]);
+    expect((await get('projects/' + p.sheet)).body.status).toBe('COMPLETED');
+    expect(await alerts()).toMatchObject([{ kind: 'missing_order' }]);
+    await patch(path, {
+      status: 'PAID',
+      expected_version: 2,
+      work_completed_confirmation: true,
+    }).expect(400);
+    await patch(path, { requires_order: false, expected_version: 2 }).expect(
+      200,
+    );
+    expect(await alerts()).toMatchObject([
+      { kind: 'unbilled', amount: 928200 },
+    ]);
+    await patch(path, { status: 'PENDING', expected_version: 2 }).expect(409);
+    await create('invoices', {
+      project_id: p.id,
+      sii_number: 812345,
+      issue_date: '2026-01-01',
+      ...amounts,
+    });
+    const remaining = (await alerts()).filter((a: { kind: string }) =>
+      ['unbilled', 'partial', 'plan_undated'].includes(a.kind),
+    );
+    expect(remaining).toMatchObject([{ kind: 'partial', amount: 928081 }]);
+  });
+
+  it('serializes simultaneous issues, recalculates excess and excludes the edited invoice', async () => {
+    const p = await project();
+    const invoice = { project_id: p, issue_date: '2026-01-01', ...amounts };
+    const responses = await Promise.all(
+      [8111, 8112].map((sii_number) =>
+        post('invoices', { ...invoice, sii_number }),
+      ),
+    );
+    expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
+    const winner = responses.find((r) => r.status === 201)!.body;
+    const loser = responses.find((r) => r.status === 409)!.body;
+    expect(loser.code).toBe('BILLING_EXCESS');
+    await post('invoices', {
+      ...invoice,
+      sii_number: 8113,
+      excess_confirmation: loser.calculation,
+    }).expect(201);
+    const edit = {
+      net_amount: 100000,
+      iva_amount: 0,
+      total_amount: 100000,
+      expected_version: 1,
+    };
+    const path = 'invoices/' + winner.id;
+    const first = await patch(path, edit).expect(409);
+    expect(first.body.calculation).toEqual({
+      project_id: p,
+      budget: 119,
+      previous: 119,
+      total: 100119,
+    });
+    expect((await get(path)).body.total_amount).toBe(119);
+    const another = await post('invoices', {
+      ...invoice,
+      sii_number: 8114,
+      excess_confirmation: loser.calculation,
+    }).expect(409);
+    expect(another.body.calculation.previous).toBe(238);
+    await patch(path, {
+      ...edit,
+      excess_confirmation: first.body.calculation,
+    }).expect(200);
+    const destination = await project();
+    const move = await patch(path, {
+      project_id: destination,
+      expected_version: 2,
+    }).expect(409);
+    expect(move.body.calculation.previous).toBe(0);
+    await patch(path, {
+      project_id: destination,
+      expected_version: 2,
+      ...amounts,
+    }).expect(200);
+    expect((await get('projects/' + p)).body.progress.invoiced).toBe(119);
+    expect((await get('projects/' + destination)).body.progress.invoiced).toBe(
+      119,
+    );
+    await post('invoices', {
+      ...invoice,
+      project_id: await project(),
+      sii_number: 8113,
+    }).expect(409);
+  });
+
+  it('isolates occurrence preferences by authenticated user and renews them on reopening', async () => {
+    const email = 'member@example.org',
+      password = 'Synthetic023';
+    const user = await create('auth/register', {
+      email,
+      password,
+      full_name: 'Test member',
+    });
+    expect(user.roles).toEqual(['user']);
+    const login = async () =>
+      'Bearer ' +
+      (
+        await api
+          .post(prefix + 'auth/login')
+          .send({ email, password })
+          .expect(201)
+      ).body.token;
+    const [one, two] = await Promise.all([login(), login()]);
+    await api
+      .post(prefix + 'auth/register')
+      .set('Authorization', one)
+      .send({})
+      .expect(403);
+    const day = (d: number) =>
+      new Date(Date.parse(getChileTodayString()) + d * 86400000)
+        .toISOString()
+        .slice(0, 10);
+    const p = await project();
+    await api
+      .patch(prefix + 'projects/' + p)
+      .set('Authorization', one)
+      .send({ expected_version: 1, status: 'COMPLETED' })
+      .expect(200);
+    const invoice = (
+      await api
+        .post(prefix + 'invoices')
+        .set('Authorization', two)
+        .send({
+          ...amounts,
+          project_id: p,
+          sii_number: 8117,
+          issue_date: day(-22),
+          due_date: day(8),
+        })
+        .expect(201)
+    ).body;
+    const path = 'reports/notifications';
+    const notice = async (token: string) =>
+      (
+        await api
+          .get(prefix + path + '?details=1')
+          .set('Authorization', token)
+          .expect(200)
+      ).body.find(
+        (a: { invoice_id: string; kind: string }) =>
+          a.invoice_id === invoice.id && a.kind !== 'missing_pdf',
+      );
+    const set = (occurrence: string, state: string, extra = {}) =>
+      api
+        .patch(prefix + path)
+        .set('Authorization', one)
+        .send({ occurrence, state, ...extra });
+    expect(await notice(one)).toBeUndefined();
+    let version = 1;
+    const change = (fields: object) =>
+      api
+        .patch(prefix + 'invoices/' + invoice.id)
+        .set('Authorization', two)
+        .send({ expected_version: version++, ...fields })
+        .expect(200);
+    await change({ due_date: day(7) });
+    const { occurrence } = await notice(one);
+    expect(occurrence).toMatch(/^[a-f0-9]{64}$/);
+    await set(occurrence, 'seen', { user_id: user.id }).expect(400);
+    const revisions = async (token: string) =>
+      (
+        await api
+          .get(prefix + 'reports/changes')
+          .set('Authorization', token)
+          .expect(200)
+      ).body;
+    const previous = await revisions(auth);
+    await set(occurrence, 'seen').expect(200);
+    expect((await revisions(two)).personal).toBeDefined();
+    expect(await revisions(auth)).toEqual(previous);
+    expect(await notice(two)).toMatchObject({
+      kind: 'soon',
+      state: 'seen',
+      days: 7,
+    });
+    await set(occurrence, 'hidden').expect(200);
+    expect((await notice(two)).state).toBe('hidden');
+    expect((await notice(auth)).state).toBeNull();
+    await set(occurrence, 'active').expect(200);
+    expect((await notice(two)).state).toBeNull();
+    for (const d of [1, 0, -1]) {
+      await change({ due_date: day(d) });
+      expect(await notice(one)).toMatchObject({
+        days: d,
+        kind: d === 1 ? 'soon' : d === 0 ? 'today' : 'overdue',
+        state: null,
+      });
+    }
+    const overdue = (await notice(one)).occurrence;
+    await set(overdue, 'hidden').expect(200);
+    await change({ status: 'PAID' });
+    expect(await notice(one)).toBeUndefined();
+    await change({ status: 'PENDING' });
+    expect((await notice(two)).occurrence).not.toBe(overdue);
+    expect((await notice(two)).state).toBeNull();
+    await change({
+      status: 'CANCELLED',
+      credit_note_number: 982,
+      credit_note_date: day(0),
+    });
+    expect(await notice(one)).toBeUndefined();
+  }, 15000);
+  it('checks edit snapshots under the client and debt row locks', async () => {
+    const clientPath = 'clients/' + clientId;
+    const before = (await get(clientPath).expect(200)).body;
+    const current = (
+      await patch(clientPath, {
+        expected_updated_at: before.updated_at,
+        name: 'Updated client',
+      }).expect(200)
+    ).body;
+    expect(current.name).toBe('Updated client');
+    await patch(clientPath, {
+      expected_updated_at: before.updated_at,
+      name: 'Stale client',
+    }).expect(409);
+    const service = await create('debts', {
+      ...debt,
+      provider: 'Concurrent service',
+      recurrence: 'ONE_TIME',
+    });
+    const path = 'debts/' + service.id;
+    await delay(5);
+    await patch(path, {
+      expected_updated_at: service.updated_at,
+      amount: 4100,
+    }).expect(200);
+    await patch(path, {
+      expected_updated_at: service.updated_at,
+      amount: 200,
+    }).expect(409);
+    expect((await get(path)).body.amount).toBe(4100);
   });
 });

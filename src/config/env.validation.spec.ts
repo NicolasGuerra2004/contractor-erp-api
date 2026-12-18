@@ -42,6 +42,14 @@ describe('Environment validation', () => {
     ).toBeUndefined();
   });
 
+  it('only permits omission of the bootstrap password in production', () => {
+    const env = { ...baseEnv, ADMIN_PASSWORD: undefined };
+    expect(envValidationSchema.validate(env).error).toBeDefined();
+    expect(
+      envValidationSchema.validate({ ...env, NODE_ENV: 'production' }).error,
+    ).toBeUndefined();
+  });
+
   it('requires verification for both CLI and runtime TLS connections', () => {
     expect(postgresSsl()).toBe(false);
     expect(postgresSsl('false')).toBe(false);

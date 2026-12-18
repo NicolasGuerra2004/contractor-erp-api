@@ -436,7 +436,7 @@ describe('Financial record versions (e2e)', () => {
   }, 10000);
 
   it.each([
-    ['invoices', 'invoices', invoice, 'purchase_order_number'],
+    ['invoices', 'invoices', invoice, 'reference_text'],
     ['projects', 'projects', project, 'title'],
     ['materials', 'purchase_documents', purchase, 'supplier'],
   ] as const)(

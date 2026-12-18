@@ -1,6 +1,9 @@
+import { Type } from 'class-transformer';
 import { IsCivilDate } from '../../common/decorators/is-civil-date.decorator';
 import {
   IsEnum,
+  IsObject,
+  ValidateNested,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -14,7 +17,20 @@ import {
 } from 'class-validator';
 import { InvoiceStatus } from '../enums/invoices-status.enum';
 
+export class ExcessConfirmation {
+  @IsUUID() project_id: string;
+  @IsInt() @Min(0) budget: number;
+  @IsInt() @Min(0) previous: number;
+  @IsInt() @Min(0) total: number;
+}
+
 export class CreateInvoiceDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject()
+  @Type(() => ExcessConfirmation)
+  @ValidateNested()
+  excess_confirmation?: ExcessConfirmation;
+
   @IsUUID()
   project_id: string;
 

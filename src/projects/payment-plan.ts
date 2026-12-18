@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import { IsCivilDate } from '../common/decorators/is-civil-date.decorator';
+import { grossWithVat } from './billing';
 import { PaymentModality } from './enums/projects-payments.enum';
 
 export class PlannedPayment {
@@ -26,7 +27,7 @@ export function paymentPlan(
   mode?: PaymentModality,
   requested?: PlannedPayment[],
 ) {
-  const gross = net + Math.round((net * 19) / 100);
+  const gross = grossWithVat(net);
   const count = paymentCount(mode);
   const payments =
     requested ??

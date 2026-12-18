@@ -19,6 +19,9 @@ export class Client {
   })
   rut: string;
 
+  @Column('boolean', { default: false })
+  requires_order: boolean;
+
   @Column('text')
   name: string;
 

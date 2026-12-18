@@ -1,7 +1,6 @@
 // Run after npm run build. Uses a temporary database on loopback only.
 const { randomUUID } = require('node:crypto');
 const {
-  readFileSync,
   mkdirSync,
   writeFileSync,
   existsSync,
@@ -14,12 +13,19 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { DataSource } = require('typeorm');
 const { NestFactory } = require('@nestjs/core');
-const env =
-  process.env.NODE_ENV === 'test' && process.env.DB_HOST === '127.0.0.1'
-    ? { ...process.env }
-    : require('dotenv').parse(readFileSync('.env'));
-if (!['localhost', '127.0.0.1', '::1'].includes(env.DB_HOST))
-  throw Error('Local PostgreSQL only');
+const env = { ...process.env };
+assert.equal(env.NODE_ENV, 'test');
+assert.equal(env.DB_HOST, '127.0.0.1');
+assert.match(env.ERP_TEST_CONTAINER, /^[a-f0-9]{64}$/);
+assert.equal(
+  require('node:child_process')
+    .execFileSync('docker', ['port', env.ERP_TEST_CONTAINER, '5432/tcp'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    .trim(),
+  '127.0.0.1:' + env.DB_PORT,
+);
 const suffix = randomUUID().replaceAll('-', '');
 const database = 'erp_smoke_' + suffix;
 const role = 'erp_test_' + suffix;
@@ -99,7 +105,7 @@ async function run() {
     } finally {
       await legacyDb.destroy();
     }
-    await inspect(source, '0.2.1');
+    await inspect(source, '0.2.2');
     const [legacy] = await source.query(`WITH c AS (
       INSERT INTO clients(name,rut) VALUES ('Historical','11111111-1') RETURNING id)
       INSERT INTO projects(client_id,sheet,date,title,status,total_cost,general_expenses,utilities,total_net)
@@ -137,7 +143,10 @@ async function run() {
       `UPDATE projects SET payment_plan='[{"amount":119,"expected_date":"2025-02-01"}]'`,
     );
     await source.query("UPDATE debts SET recurrence='ONE_TIME'");
-    await privileges('0.2.1');
+    await source.query(
+      'GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO ' + role,
+    );
+    await privileges('0.2.2');
     const before = await source.query(historicSQL);
     // Exercise the same maintenance gate with a disposable login on loopback.
     const { Client } = require('pg');
@@ -148,7 +157,7 @@ async function run() {
     const connect = () =>
       new Client({
         host: '127.0.0.1',
-        port: 5432,
+        port: Number(env.DB_PORT),
         user: role,
         password,
         database,
@@ -175,14 +184,14 @@ async function run() {
     );
 
     if (process.env.ERP_RESTORE_TEST === '1') {
-      await backup(source, process.env, '0.2.1', dump, true);
+      await backup(source, process.env, '0.2.2', dump, env.ERP_TEST_CONTAINER);
     }
     mkdirSync(invoiceDir, { recursive: true });
     const bytes = Buffer.from('%PDF-1.7 synthetic historical fixture\n%%EOF');
     writeFileSync(file, bytes);
     assert.deepEqual(
       (await applyReleaseMigration(source)).map((m) => m.name),
-      ['ClosureAdjustmentsAndAdditionalProjects1797370000000'],
+      ['InvoiceWorkflow1797380000000', 'AlertPreferences1797390000000'],
     );
     assert.deepEqual(await applyReleaseMigration(source), []);
     await assertBlocked();
@@ -200,10 +209,59 @@ async function run() {
     }
     await source.query('ALTER ROLE ' + role + ' NOLOGIN PASSWORD NULL');
     await source.query(
-      'GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO ' + role,
+      'GRANT SELECT,INSERT,UPDATE ON alert_cycles,change_revisions TO ' + role,
     );
-    await privileges('0.2.2');
+    await source.query(
+      'GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO ' + role,
+    );
+    await privileges('0.2.3');
     assert.deepEqual(await source.query(historicSQL), before);
+    if (process.env.ERP_RESTORE_TEST === '1') {
+      const saved = await checkedDump(dump, '0.2.2');
+      await verify(source, saved);
+      await backup(
+        source,
+        process.env,
+        '0.2.3',
+        rescue,
+        env.ERP_TEST_CONTAINER,
+      );
+      await rollback(source, dump, rescue);
+      await assert.rejects(rollback(source, dump, rescue));
+      await inspect(source, '0.2.2');
+      assert.deepEqual(await source.query(historicSQL), before);
+      await applyReleaseMigration(source);
+      // The temporary role has a random name. Mirror the migration grant again after down/up.
+      await source.query(
+        'GRANT SELECT,INSERT,UPDATE ON alert_cycles,change_revisions TO ' +
+          role,
+      );
+      await source.query(
+        'GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO ' + role,
+      );
+      await privileges('0.2.3');
+      await verify(source, saved);
+      // Exercise failed reversions only after the clean down/up round trip.
+      await source.query("UPDATE project_orders SET number='Cambio'");
+      await assert.rejects(rollback(source, dump, rescue));
+      await source.query("UPDATE project_orders SET number='OC 2025'");
+      await source.query("UPDATE debts SET recurrence='MONTHLY'");
+      await assert.rejects(rollback(source, dump, rescue));
+      await source.query("UPDATE debts SET recurrence='ONE_TIME'");
+      await source.query('UPDATE projects SET payment_plan=NULL');
+      await assert.rejects(rollback(source, dump, rescue));
+      await source.query(
+        `UPDATE projects SET payment_plan='[{"amount":119,"expected_date":"2025-02-01"}]'`,
+      );
+      await source.query(
+        "INSERT INTO invoices(project_id,sii_number,issue_date,due_date,net_amount,iva_amount,total_amount) VALUES ($1,43,'2025-02-01','2025-03-03',100,19,119)",
+        [legacy.id],
+      );
+      await assert.rejects(rollback(source, dump, rescue));
+      await source.query('DELETE FROM invoices WHERE sii_number=43');
+      assert.deepEqual(await source.query(historicSQL), before);
+      await assert.rejects(rollback(source, dump, rescue));
+    }
     const [additional] = await source.query(
       `INSERT INTO projects(client_id,sheet,additional_number,parent_project_id,date,title,total_net)
       SELECT client_id,sheet,1,id,date,title,total_net FROM projects WHERE id=$1 RETURNING id`,
@@ -218,49 +276,7 @@ async function run() {
       { code: '23505' },
     );
     await source.query('DELETE FROM projects WHERE id=$1', [additional.id]);
-    if (process.env.ERP_RESTORE_TEST === '1') {
-      const saved = await checkedDump(dump, '0.2.1');
-      await verify(source, saved);
-      await backup(source, process.env, '0.2.2', rescue, true);
-      await source.query("UPDATE project_orders SET number='Cambio'");
-      await assert.rejects(rollback(source, dump, rescue));
-      await source.query("UPDATE project_orders SET number='OC 2025'");
-      await source.query("UPDATE debts SET recurrence='MONTHLY'");
-      await assert.rejects(rollback(source, dump, rescue));
-      await source.query("UPDATE debts SET recurrence='ONE_TIME'");
-      await source.query('UPDATE projects SET payment_plan=NULL');
-      await assert.rejects(rollback(source, dump, rescue));
-      await source.query(
-        `UPDATE projects SET payment_plan='[{"amount":119,"expected_date":"2025-02-01"}]'`,
-      );
-      await source.query(
-        "INSERT INTO project_closure_adjustments(project_id,difference,reason) VALUES ($1,1,'test')",
-        [legacy.id],
-      );
-      await assert.rejects(source.undoLastMigration());
-      await source.query(
-        'DELETE FROM project_closure_adjustments WHERE project_id=$1',
-        [legacy.id],
-      );
-      const [additional] = await source.query(
-        `INSERT INTO projects(client_id,sheet,additional_number,parent_project_id,date,title,total_net)
-        SELECT client_id,sheet,1,id,date,title,total_net FROM projects WHERE id=$1 RETURNING id`,
-        [legacy.id],
-      );
-      await assert.rejects(source.undoLastMigration());
-      await source.query('DELETE FROM projects WHERE id=$1', [additional.id]);
-      await rollback(source, dump, rescue);
-      await assert.rejects(rollback(source, dump, rescue));
-      await inspect(source, '0.2.1');
-      assert.deepEqual(await source.query(historicSQL), before);
-      await applyReleaseMigration(source);
-      // The temporary role has a random name. Mirror the migration grant again after down/up.
-      await source.query(
-        'GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO ' + role,
-      );
-      await privileges('0.2.2');
-      await verify(source, saved);
-    }
+
     process.env.PGOPTIONS = '-c role=' + role;
     app = await NestFactory.create(AppModule, {
       logger: false,
@@ -411,6 +427,7 @@ run().catch((e) => {
     'Smoke failure',
     e.name,
     e.code,
+    e.message,
     e.stack?.split('\n').find((line) => line.includes('smoke-local.cjs')),
   );
   process.exitCode = 1;
