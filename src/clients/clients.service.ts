@@ -1,6 +1,8 @@
+import { checkVersion } from '../common/utils/version.util';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -110,20 +112,32 @@ export class ClientsService {
     return client;
   }
 
-  async update(id: string, { rut, ...fields }: UpdateClientDto) {
-    const client = await this.clientRepository.preload({
-      id,
-      ...fields,
-      ...(rut && { rut: cleanRut(rut) }),
-    });
-
-    if (!client) {
-      throw new NotFoundException(`Client with id "${id}" not found`);
-    }
-
+  async update(
+    id: string,
+    { rut, expected_updated_at, ...fields }: UpdateClientDto,
+  ) {
     try {
-      await this.clientRepository.save(client);
-      return client;
+      return await this.clientRepository.manager.transaction(
+        async (manager) => {
+          const repository = manager.getRepository(Client);
+          const client = await repository.findOne({
+            where: { id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!client)
+            throw new NotFoundException(`Client with id "${id}" not found`);
+          if (expected_updated_at)
+            checkVersion(
+              client.updated_at.getTime(),
+              Date.parse(expected_updated_at),
+            );
+          repository.merge(client, {
+            ...fields,
+            ...(rut && { rut: cleanRut(rut) }),
+          });
+          return repository.save(client);
+        },
+      );
     } catch (error) {
       this.handleDBExceptions(error);
     }
@@ -141,6 +155,7 @@ export class ClientsService {
   }
 
   private handleDBExceptions(error: unknown): never {
+    if (error instanceof HttpException) throw error;
     if (error instanceof QueryFailedError) {
       const driverError = error.driverError as { code?: string };
 

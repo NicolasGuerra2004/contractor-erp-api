@@ -7,6 +7,7 @@ import {
   IsEnum,
   IsOptional,
   IsString,
+  MaxLength,
 } from 'class-validator';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { ProjectStatus } from '../enums/projects-status.enum';
@@ -14,6 +15,7 @@ import { ProjectStatus } from '../enums/projects-status.enum';
 export class FindProjectsDto extends PaginationDto {
   @IsOptional()
   @IsString()
+  @MaxLength(160)
   search?: string;
 
   @IsOptional()

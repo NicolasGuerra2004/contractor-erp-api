@@ -1,5 +1,7 @@
 import {
+  IsBoolean,
   IsEmail,
+  ValidateIf,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -9,6 +11,10 @@ import {
 import { IsChileanRut } from '../../common/decorators/is-chilean-rut.decorator';
 
 export class CreateClientDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  requires_order?: boolean;
+
   @IsString()
   @IsChileanRut()
   rut: string;

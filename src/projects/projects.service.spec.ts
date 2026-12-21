@@ -73,10 +73,6 @@ describe('ProjectsService', () => {
         ProjectsService,
         { provide: DocumentStorage, useValue: storage },
         { provide: getRepositoryToken(Project), useValue: projects },
-        {
-          provide: getRepositoryToken(ProjectDetail),
-          useValue: projectDetails,
-        },
         { provide: ClientsService, useValue: clientsService },
         {
           provide: DataSource,
@@ -125,7 +121,10 @@ describe('ProjectsService', () => {
       invoices: invoiceRows,
     }));
   };
-  const issuedPaidInvoice = (total_amount: number, pdf_path = '/api/v1/files/invoices/paid.pdf') => ({
+  const issuedPaidInvoice = (
+    total_amount: number,
+    pdf_path = '/api/v1/files/invoices/paid.pdf',
+  ) => ({
     status: InvoiceStatus.PAID,
     sii_number: 1,
     total_amount,
@@ -265,49 +264,55 @@ describe('ProjectsService', () => {
   it.each([
     [690, 500],
     [1690, -500],
-  ])('persists the accepted signed difference %i / %i', async (total, difference) => {
-    readyToClose();
-    invoiceRows = [issuedPaidInvoice(total)];
+  ])(
+    'persists the accepted signed difference %i / %i',
+    async (total, difference) => {
+      readyToClose();
+      invoiceRows = [issuedPaidInvoice(total)];
 
-    await service.update('00000000-0000-4000-8000-000000000001', {
-      status: ProjectStatus.PAID,
-      expected_version: 1,
-      work_completed_confirmation: true,
-      adjustment_confirmation: {
-        amount: difference,
-        reason: 'Acordado con el cliente',
-      },
-    });
-
-    expect(adjustments.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        difference,
-        reason: 'Acordado con el cliente',
-        active: true,
-      }),
-    );
-  });
-
-  it.each([
-    [InvoiceStatus.PENDING, 690, '/api/v1/files/invoices/paid.pdf'],
-    [InvoiceStatus.PAID, 690, ''],
-  ])('rejects closure with unpaid invoices or missing PDF', async (status, total, pdf) => {
-    readyToClose();
-    invoiceRows = [{ ...issuedPaidInvoice(total, pdf), status }];
-
-    await expect(
-      service.update('00000000-0000-4000-8000-000000000001', {
+      await service.update('00000000-0000-4000-8000-000000000001', {
         status: ProjectStatus.PAID,
         expected_version: 1,
         work_completed_confirmation: true,
         adjustment_confirmation: {
-          amount: 500,
+          amount: difference,
           reason: 'Acordado con el cliente',
         },
-      }),
-    ).rejects.toThrow(BadRequestException);
-    expect(projects.update).not.toHaveBeenCalled();
-  });
+      });
+
+      expect(adjustments.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          difference,
+          reason: 'Acordado con el cliente',
+          active: true,
+        }),
+      );
+    },
+  );
+
+  it.each([
+    [InvoiceStatus.PENDING, 690, '/api/v1/files/invoices/paid.pdf'],
+    [InvoiceStatus.PAID, 690, ''],
+  ])(
+    'rejects closure with unpaid invoices or missing PDF',
+    async (status, total, pdf) => {
+      readyToClose();
+      invoiceRows = [{ ...issuedPaidInvoice(total, pdf), status }];
+
+      await expect(
+        service.update('00000000-0000-4000-8000-000000000001', {
+          status: ProjectStatus.PAID,
+          expected_version: 1,
+          work_completed_confirmation: true,
+          adjustment_confirmation: {
+            amount: 500,
+            reason: 'Acordado con el cliente',
+          },
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(projects.update).not.toHaveBeenCalled();
+    },
+  );
 
   it('requires the work-completed confirmation and an available physical PDF', async () => {
     readyToClose();
@@ -362,7 +367,10 @@ describe('ProjectsService', () => {
       invoices: [],
       closure_adjustments: [],
     });
-    adjustments.findOneBy.mockResolvedValue({ id: 'adjustment-id', active: true });
+    adjustments.findOneBy.mockResolvedValue({
+      id: 'adjustment-id',
+      active: true,
+    });
     await service.update('00000000-0000-4000-8000-000000000001', {
       status: ProjectStatus.COMPLETED,
       expected_version: 1,
@@ -410,7 +418,10 @@ describe('ProjectsService', () => {
       },
     ];
     invoiceRows = [issuedPaidInvoice(690)];
-    adjustments.findOneBy.mockResolvedValue({ id: 'adjustment-id', difference: 500 });
+    adjustments.findOneBy.mockResolvedValue({
+      id: 'adjustment-id',
+      difference: 500,
+    });
 
     await expect(
       service.update('00000000-0000-4000-8000-000000000001', {
@@ -491,7 +502,11 @@ describe('ProjectsService', () => {
 
   it('reports a duplicate commercial folio as a conflict', async () => {
     projects.save.mockRejectedValue(
-      new QueryFailedError('INSERT INTO projects', [], { code: '23505' }),
+      new QueryFailedError(
+        'INSERT INTO projects',
+        [],
+        Object.assign(new Error('Duplicate folio'), { code: '23505' }),
+      ),
     );
 
     await expect(
@@ -509,7 +524,7 @@ describe('ProjectsService', () => {
     });
     projects.existsBy.mockResolvedValue(true);
 
-    await expect(service.remove('original-id', 1)).rejects.toThrow(
+    await expect(service.remove('original-id', 1, 'operator')).rejects.toThrow(
       BadRequestException,
     );
   });

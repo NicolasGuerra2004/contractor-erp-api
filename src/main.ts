@@ -3,6 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AppModule } from './app.module';
 import { configureApi } from './config/api.config';
 
@@ -72,7 +74,10 @@ async function bootstrap() {
       .setDescription(
         'API REST para gestión de proyectos, presupuestos, compras, facturación SII, cobranzas y documentos.',
       )
-      .setVersion('0.2.0')
+      .setVersion(
+        JSON.parse(readFileSync(join(__dirname, '../package.json'), 'utf8'))
+          .version,
+      )
       .addBearerAuth()
       .build();
 

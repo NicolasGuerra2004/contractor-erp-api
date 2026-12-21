@@ -1,5 +1,6 @@
 import { notifications } from './notifications';
-import { Injectable } from '@nestjs/common';
+import { AlertPreferenceDto } from './dto/alert-preference.dto';
+import { NotFoundException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, IsNull, Not, Repository } from 'typeorm';
 import { ClientsService } from '../clients/clients.service';
@@ -13,6 +14,7 @@ import { Invoice } from '../invoices/entities/invoice.entity';
 import { InvoiceStatus } from '../invoices/enums/invoices-status.enum';
 import { PurchaseDocument } from '../materials/entities/purchase-document.entity';
 import { PurchaseDocumentType } from '../materials/enums/purchase-document-type.enum';
+import { isIssued } from '../projects/billing';
 import { Project } from '../projects/entities/project.entity';
 import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import { ProjectsService } from '../projects/projects.service';
@@ -30,6 +32,20 @@ function sumAmounts(documents: Amounts[]) {
     }),
     { net: 0, iva: 0, total: 0 },
   );
+}
+
+function invoiceTotals(invoices: Invoice[]) {
+  let invoicedNet = 0;
+  let invoicedTotal = 0;
+  let paidTotal = 0;
+  for (const invoice of invoices) {
+    if (!isIssued(invoice)) continue;
+    invoicedNet += invoice.net_amount;
+    invoicedTotal += invoice.total_amount;
+    if (invoice.status === InvoiceStatus.PAID)
+      paidTotal += invoice.total_amount;
+  }
+  return { invoicedNet, invoicedTotal, paidTotal };
 }
 
 function monthRange(period: string) {
@@ -63,20 +79,9 @@ export class ReportsService {
       0,
     );
 
-    const activeInvoices = (project.invoices ?? []).filter(
-      (inv) => inv.sii_number != null && inv.status !== InvoiceStatus.CANCELLED,
+    const { invoicedNet, invoicedTotal, paidTotal } = invoiceTotals(
+      project.invoices ?? [],
     );
-    const invoicedNet = activeInvoices.reduce(
-      (acc, inv) => acc + inv.net_amount,
-      0,
-    );
-    const invoicedTotal = activeInvoices.reduce(
-      (acc, inv) => acc + inv.total_amount,
-      0,
-    );
-    const paidTotal = activeInvoices
-      .filter((inv) => inv.status === InvoiceStatus.PAID)
-      .reduce((acc, inv) => acc + inv.total_amount, 0);
     const acceptedAdjustment = project.active_closure_adjustment;
     const pendingToInvoiceNet = acceptedAdjustment
       ? 0
@@ -135,17 +140,9 @@ export class ReportsService {
     let totalPaid = 0;
 
     const projectBreakdown = projects.map((project) => {
-      const activeInvoices = (project.invoices ?? []).filter(
-        (inv) =>
-          inv.sii_number != null && inv.status !== InvoiceStatus.CANCELLED,
+      const { invoicedTotal: invoiced, paidTotal: paid } = invoiceTotals(
+        project.invoices ?? [],
       );
-      const invoiced = activeInvoices.reduce(
-        (acc, inv) => acc + inv.total_amount,
-        0,
-      );
-      const paid = activeInvoices
-        .filter((inv) => inv.status === InvoiceStatus.PAID)
-        .reduce((acc, inv) => acc + inv.total_amount, 0);
 
       totalQuotedNet += project.total_net;
       totalInvoiced += invoiced;
@@ -185,8 +182,43 @@ export class ReportsService {
     };
   }
 
-  notifications(accounts = false, detailed = false) {
-    return notifications(this.projectRepository, accounts, detailed);
+  notifications(accounts = false, detailed = false, userId?: string) {
+    return notifications(this.projectRepository, accounts, detailed, userId);
+  }
+
+  async setPreference(
+    userId: string,
+    { occurrence, state }: AlertPreferenceDto,
+  ) {
+    const alerts = await this.notifications(true, true, userId);
+    if (!alerts.some((a) => a.occurrence === occurrence))
+      throw new NotFoundException('Alert is no longer active');
+    if (state === 'active')
+      await this.projectRepository.query(
+        'DELETE FROM alert_preferences WHERE user_id=$1 AND occurrence=$2',
+        [userId, occurrence],
+      );
+    else
+      await this.projectRepository.query(
+        `INSERT INTO alert_preferences(user_id,occurrence,state) VALUES($1,$2,$3)
+        ON CONFLICT(user_id,occurrence) DO UPDATE SET state=excluded.state`,
+        [userId, occurrence, state],
+      );
+    return { occurrence, state };
+  }
+
+  async changes(userId: string) {
+    const rows = await this.projectRepository.query<
+      { scope: string; revision: string }[]
+    >(
+      `SELECT CASE WHEN scope=$1 THEN 'personal' ELSE scope END AS scope,revision
+      FROM change_revisions WHERE scope IN ('clients','projects','invoices','project_orders','materials','purchase_documents','debts',$1)`,
+      ['alerts:' + userId],
+    );
+    return {
+      ...Object.fromEntries(rows.map((row) => [row.scope, row.revision])),
+      day: getChileTodayString(),
+    };
   }
 
   async getCollectionsSummary() {

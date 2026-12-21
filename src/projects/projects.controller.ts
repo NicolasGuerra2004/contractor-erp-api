@@ -1,3 +1,4 @@
+import { GetUser } from '../auth/decorators/get-user.decorator';
 import {
   Body,
   Controller,
@@ -70,9 +71,14 @@ export class ProjectsController {
   @ApiOperation({ summary: 'Delete a project' })
   @ApiQuery({ name: 'expected_version', type: Number })
   remove(
+    @GetUser('id') actor: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Query('expected_version') version: unknown,
   ) {
-    return this.projectsService.remove(id, parseExpectedVersion(version));
+    return this.projectsService.remove(
+      id,
+      parseExpectedVersion(version),
+      actor,
+    );
   }
 }

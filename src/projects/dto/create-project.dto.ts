@@ -3,6 +3,7 @@ import { PlannedPayment } from '../payment-plan';
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsEmail,
   MaxLength,
   Max,
@@ -24,6 +25,10 @@ import { ProjectStatus } from '../enums/projects-status.enum';
 import { CreateProjectDetailDto } from './create-project-details.dto';
 
 export class CreateProjectDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  requires_order?: boolean;
+
   @IsUUID()
   client_id: string;
 

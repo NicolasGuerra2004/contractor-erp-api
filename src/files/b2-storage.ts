@@ -4,6 +4,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  ListObjectVersionsCommand,
   PutObjectCommand,
   S3Client,
   S3ServiceException,
@@ -113,9 +114,79 @@ export class B2DocumentStorage
     throw new ServiceUnavailableException('Document storage unavailable');
   }
 
+  // Read-only archive adapter. Surfaces historical versions and tombstones.
+  async *versions(folder: FileFolder) {
+    const prefix = folder + '/';
+    let key: string | undefined;
+    let version: string | undefined;
+    const visited = new Set<string>();
+    do {
+      const page = await this.client.send(
+        new ListObjectVersionsCommand({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          KeyMarker: key,
+          VersionIdMarker: version,
+        }),
+      );
+      for (const { item, removed } of [
+        ...(page.Versions ?? []).map((item) => ({ item, removed: false })),
+        ...(page.DeleteMarkers ?? []).map((item) => ({ item, removed: true })),
+      ]) {
+        if (
+          !item.Key?.startsWith(prefix) ||
+          !item.LastModified ||
+          !item.VersionId ||
+          item.IsLatest === undefined
+        )
+          throw new Error('Incomplete version inventory');
+        if (!removed && (!('Size' in item) || item.Size == null))
+          throw new Error('Missing version size');
+        yield {
+          key: item.Key,
+          version: item.VersionId,
+          latest: item.IsLatest,
+          modified: item.LastModified.toISOString(),
+          removed,
+          size: 'Size' in item ? item.Size : 0,
+          etag: 'ETag' in item ? item.ETag : undefined,
+        };
+      }
+      if (!page.IsTruncated) return;
+      key = page.NextKeyMarker;
+      version = page.NextVersionIdMarker;
+      const cursor = JSON.stringify([key, version]);
+      if (!key || visited.has(cursor))
+        throw new Error('Incomplete version pagination');
+      visited.add(cursor);
+    } while (true);
+  }
+
+  async readVersion(key: string, version: string | null, etag?: string) {
+    const result = await this.client.send(
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        VersionId: version ?? undefined,
+        IfMatch: etag,
+      }),
+    );
+    if (!(result.Body instanceof Readable))
+      throw new Error('Missing object body');
+    if (
+      (version && result.VersionId && version !== result.VersionId) ||
+      (etag && result.ETag && result.ETag !== etag)
+    ) {
+      result.Body.destroy();
+      throw new Error('Document changed during backup');
+    }
+    return result.Body;
+  }
+
   async *list(folder: FileFolder): AsyncGenerator<StoredFile> {
     const prefix = folder + '/';
     let token: string | undefined;
+    const seen = new Set<string>();
     do {
       const page = await this.client.send(
         new ListObjectsV2Command({
@@ -124,23 +195,25 @@ export class B2DocumentStorage
           ContinuationToken: token,
         }),
       );
-      for (const { Key, Size, LastModified } of page.Contents ?? []) {
+      for (const { Key, Size, LastModified, ETag } of page.Contents ?? []) {
         if (!Key?.startsWith(prefix)) continue;
         const name = Key.slice(prefix.length);
         if (!name || name.includes('/')) continue;
         if (LastModified == null || Size == null)
           throw new Error('Incomplete B2 metadata');
-        yield { name, size: Size, mtime: LastModified };
+        yield { name, size: Size, mtime: LastModified, etag: ETag };
       }
       token = page.IsTruncated ? page.NextContinuationToken : undefined;
-      if (page.IsTruncated && !token)
+      if (page.IsTruncated && (!token || seen.has(token)))
         throw new Error('Incomplete B2 inventory');
+      if (token) seen.add(token);
     } while (token);
   }
 }
 
 export function createDocumentStorage(env: NodeJS.ProcessEnv = process.env) {
-  if (localOnly(env) || env.NODE_ENV !== 'production') return new LocalDocumentStorage();
+  if (localOnly(env) || env.NODE_ENV !== 'production')
+    return new LocalDocumentStorage();
   const {
     B2_BUCKET: bucket,
     B2_REGION: region,

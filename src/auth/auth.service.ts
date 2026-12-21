@@ -35,8 +35,12 @@ export class AuthService implements OnModuleInit {
   }
 
   private async seedInitialAdmin() {
-    const usersCount = await this.userRepository.count();
-    if (usersCount > 0) return;
+    if (await this.userRepository.count()) return;
+    if (this.configService.get<string>('NODE_ENV') === 'production') {
+      throw new Error(
+        'No hay usuarios en producción. Se requiere el alta inicial autorizada.',
+      );
+    }
 
     const adminEmail = this.configService.get<string>('ADMIN_EMAIL');
     const adminPassword = this.configService.get<string>('ADMIN_PASSWORD');
@@ -191,12 +195,17 @@ export class AuthService implements OnModuleInit {
     return this.jwtService.sign(payload);
   }
 
-  private handleDBErrors(error: any): never {
-    if (error.code === '23505') {
+  private handleDBErrors(error: unknown): never {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === '23505'
+    ) {
       throw new BadRequestException('A user with that email already exists');
     }
 
-    this.logger.error(error);
+    this.logger.error('User persistence failed');
     throw new InternalServerErrorException('Please check server logs');
   }
 }

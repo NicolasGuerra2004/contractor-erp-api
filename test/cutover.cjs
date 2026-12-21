@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { Client } = require('pg');
 const {
+  sourceLogin,
   preflightPermissions,
   checkPrivileges,
   verify,
@@ -72,10 +73,18 @@ async function test() {
   } finally {
     await legacy.destroy();
   }
-  await owner.query(`CREATE ROLE erp_api LOGIN;
+  assert.equal(sourceLogin, 'erp_api_v0_2_3');
+  const { randomBytes } = require('node:crypto');
+  const oldSecret = randomBytes(32).toString('base64url');
+  await owner.query(`CREATE ROLE erp_api NOLOGIN;
+    CREATE ROLE ${sourceLogin} LOGIN PASSWORD '${oldSecret}';
+    GRANT erp_api TO ${sourceLogin} WITH INHERIT TRUE, SET FALSE;
     INSERT INTO users(email,password,full_name) VALUES('lab@example.invalid','disabled','Test');
     INSERT INTO clients(name,rut) VALUES ('Test','11111111-1');
     GRANT SELECT,INSERT,UPDATE,DELETE ON users,projects,clients,debts,invoices,project_details,materials,purchase_documents TO erp_api;
+    GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO erp_api;
+    GRANT SELECT,INSERT,UPDATE ON change_revisions,alert_cycles TO erp_api;
+    GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO erp_api;
     GRANT SELECT,INSERT ON project_orders TO erp_api`);
   const insert = (db, sheet) =>
     db.query(
@@ -84,14 +93,13 @@ async function test() {
       [sheet],
     );
   const before = {
-    version: '0.2.1',
+    version: '0.2.3',
     historic: (await owner.query(historicSQL))[0].snapshot,
   };
-  const old = await connect('erp_api');
-  await checkPrivileges(old, '0.2.1');
+  const old = await connect(sourceLogin, oldSecret);
+  await checkPrivileges(old, '0.2.3', sourceLogin);
   const version = require('../package.json').version;
   const name = releaseLogin(version);
-  const { randomBytes } = require('node:crypto');
   const secret = randomBytes(32).toString('base64url');
   assert.throws(() => releaseLogin('0.invalid'));
   await assert.rejects(prepareLogin(owner, name, 'short'));
@@ -110,29 +118,56 @@ async function test() {
   await assert.rejects(connect(name, 'invalid'), { code: '28P01' });
   const next = await connect(name, secret);
   await admin.query('REVOKE pg_signal_backend FROM neon_superuser');
-  await assert.rejects(preflightPermissions(owner));
+  await assert.rejects(preflightPermissions(owner, sourceLogin));
   await admin.query('GRANT pg_signal_backend TO neon_superuser');
   await admin.query('ALTER ROLE neondb_owner NOCREATEROLE');
-  await assert.rejects(preflightPermissions(owner), { code: '42501' });
+  await assert.rejects(preflightPermissions(owner, sourceLogin), {
+    code: '42501',
+  });
   await admin.query('ALTER ROLE neondb_owner CREATEROLE');
   await owner.query('GRANT INSERT ON projects TO ' + name);
-  await assert.rejects(preflightPermissions(owner));
+  await assert.rejects(preflightPermissions(owner, sourceLogin));
   await owner.query('REVOKE INSERT ON projects FROM ' + name);
-  await preflightPermissions(owner);
+  await preflightPermissions(owner, sourceLogin);
   await checkReader(owner);
   await old.query('BEGIN');
   await insert(old, 1);
-  await retireWriter(owner, 'erp_api');
+  await retireWriter(owner, sourceLogin);
   await assert.rejects(old.query('COMMIT'));
-  await assert.rejects(connect('erp_api'), { code: '28000' });
+  await assert.rejects(connect(sourceLogin, oldSecret), { code: '28000' });
   try {
     await applyReleaseMigration(source);
   } finally {
     await source.destroy();
   }
   await verify(owner, before);
-  await assert.rejects(connect('erp_api'), { code: '28000' });
-  await next.query('SELECT count(*) FROM users');
+  await assert.rejects(connect(sourceLogin, oldSecret), { code: '28000' });
+  const { AuthService } = require('../dist/auth/auth.service');
+  const { User } = require('../dist/auth/entities/user.entity');
+  const startup = await new DataSource({
+    ...options,
+    username: name,
+    password: secret,
+    entities: [User],
+  }).initialize();
+  try {
+    const auth = new AuthService(
+      startup.getRepository(User),
+      null,
+      {
+        get: (key) => (key === 'NODE_ENV' ? 'production' : undefined),
+      },
+      startup,
+    );
+    await auth.onModuleInit();
+    await owner.query(
+      'CREATE TEMP TABLE saved_users AS TABLE users; DELETE FROM users',
+    );
+    await assert.rejects(auth.onModuleInit(), /alta inicial autorizada/);
+    await owner.query('INSERT INTO users SELECT * FROM saved_users');
+  } finally {
+    await startup.destroy();
+  }
   await assert.rejects(next.query('SELECT password FROM users'), {
     code: '42501',
   });
@@ -142,31 +177,43 @@ async function test() {
     });
   await denied();
   await assert.rejects(
-    enableNewWriter(owner, async () => {
-      throw Error('check failed');
-    }),
+    enableNewWriter(
+      owner,
+      async () => {
+        throw Error('check failed');
+      },
+      sourceLogin,
+    ),
     /check failed/,
   );
-  await assertRetired(owner);
+  await assertRetired(owner, sourceLogin);
   await denied();
   await assert.rejects(
-    enableNewWriter(owner, async () => {
-      await owner.query('REVOKE UPDATE ON projects FROM erp_api');
-    }),
+    enableNewWriter(
+      owner,
+      async () => {
+        await owner.query('REVOKE UPDATE ON projects FROM erp_api');
+      },
+      sourceLogin,
+    ),
   );
   await denied();
-  await enableNewWriter(owner, async () => {
-    await denied();
-  });
-  await assert.rejects(connect('erp_api'), { code: '28000' });
-  await checkPrivileges(next, '0.2.2', name);
+  await enableNewWriter(
+    owner,
+    async () => {
+      await denied();
+    },
+    sourceLogin,
+  );
+  await assert.rejects(connect(sourceLogin, oldSecret), { code: '28000' });
+  await checkPrivileges(next, '0.2.4', name);
   await insert(next, 3);
   assert.deepEqual(await owner.query('SELECT sheet FROM projects'), [
     { sheet: 3 },
   ]);
-  await assertRetired(owner);
+  await assertRetired(owner, sourceLogin);
   console.log(
-    'OK 0.2.1 -> ' +
+    'OK 0.2.3 -> ' +
       version +
       '. SCRAM, maintenance permissions, rollback, read-only startup, exclusive writer.',
   );
@@ -174,7 +221,7 @@ async function test() {
   const future = major + '.' + minor + '.' + (Number(patch) + 1);
   const nextName = releaseLogin(future);
   const sameSchema = {
-    version: '0.2.2',
+    version: '0.2.4',
     snapshot: (await owner.query(dumpSQL))[0].snapshot,
   };
   const nextSecret = randomBytes(32).toString('base64url');
@@ -211,8 +258,8 @@ async function test() {
     nextName,
   );
   await assert.rejects(connect(name, secret), { code: '28000' });
-  await assert.rejects(connect('erp_api'), { code: '28000' });
-  await checkPrivileges(candidate, '0.2.2', nextName);
+  await assert.rejects(connect(sourceLogin, oldSecret), { code: '28000' });
+  await checkPrivileges(candidate, '0.2.4', nextName);
   await insert(candidate, 6);
   assert.deepEqual(
     await owner.query('SELECT sheet FROM projects ORDER BY sheet'),

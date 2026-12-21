@@ -1,15 +1,16 @@
-import { ConflictException } from '@nestjs/common';
+import { retireDocument } from './retire-document';
 import { ProjectOrder } from '../projects/entities/project-order.entity';
 import { OrderDto } from '../projects/dto/order.dto';
 import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { basename, extname } from 'path';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import {
   checkVersion,
   checkVersionedWrite,
@@ -77,6 +78,7 @@ export class FilesService {
     entityId: string,
     file: Express.Multer.File,
     versionInput: unknown,
+    actor: string,
   ) {
     if (folder === FileFolder.ORDERS)
       throw new BadRequestException('Order metadata required');
@@ -99,10 +101,10 @@ export class FilesService {
     );
     await this.storage.put(folder, name, file.buffer, file.mimetype);
     try {
-      const result = await write();
-      if (version !== undefined) checkVersionedWrite(result);
-      else if (!result.affected)
-        throw new NotFoundException(`debt with id "${entityId}" not found`);
+      await this.projectRepository.manager.transaction(async (manager) => {
+        const previous = await write(manager);
+        await retireDocument(manager, folder, entityId, previous, actor);
+      });
       return { entity, id: entityId, file_name: name, url, version };
     } catch (error) {
       await this.storage.discardRejected?.(folder, name);
@@ -124,7 +126,15 @@ export class FilesService {
       return {
         entity: 'debt',
         version: undefined,
-        write: () => this.debtRepository.update(id, { receipt_path: url }),
+        write: async (manager: EntityManager) => {
+          const debt = await manager.findOne(Debt, {
+            where: { id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!debt) throw new NotFoundException('Debt not found');
+          await manager.update(Debt, id, { receipt_path: url });
+          return debt.receipt_path;
+        },
       };
     }
 
@@ -148,31 +158,34 @@ export class FilesService {
     if (!record)
       throw new NotFoundException(`${entity} with id "${id}" not found`);
     checkVersion(record.version, expected);
-    if (folder === FileFolder.INVOICES && !url.endsWith('.pdf')) {
-      // An image must never replace a PDF concurrently with financial closure.
-      const write = () =>
-        this.invoiceRepository.manager.transaction(async (manager) => {
-          const invoice = await manager.findOneOrFail(Invoice, {
-            where: { id },
-            relations: { project: true },
-          });
-          const owner = await manager.findOneOrFail(Project, {
-            where: { id: invoice.project.id },
-            lock: { mode: 'pessimistic_write' },
-          });
-          if (owner.status === ProjectStatus.PAID)
-            throw new BadRequestException('Paid project requires PDF');
-          return manager.update(Invoice, condition, { pdf_path: url, version });
+    const write = async (manager: EntityManager) => {
+      if (folder === FileFolder.INVOICES && !url.endsWith('.pdf')) {
+        const invoice = await manager.findOneOrFail(Invoice, {
+          where: { id },
+          relations: { project: true },
         });
-      return { entity, version, write };
-    }
-    const write = () =>
-      purchase
-        ? this.purchaseDocumentRepository.update(condition, {
+        const owner = await manager.findOneOrFail(Project, {
+          where: { id: invoice.project.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (owner.status === ProjectStatus.PAID)
+          throw new BadRequestException('Paid project requires PDF');
+      }
+      if (record instanceof PurchaseDocument) {
+        checkVersionedWrite(
+          await manager.update(PurchaseDocument, condition, {
             receipt_path: url,
             version,
-          })
-        : pdfRepository.update(condition, { pdf_path: url, version });
+          }),
+        );
+        return record.receipt_path;
+      }
+      const result = project
+        ? await manager.update(Project, condition, { pdf_path: url, version })
+        : await manager.update(Invoice, condition, { pdf_path: url, version });
+      checkVersionedWrite(result);
+      return record.pdf_path;
+    };
     return { entity, version, write };
   }
 

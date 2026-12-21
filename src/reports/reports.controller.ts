@@ -1,4 +1,14 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { GetUser } from '../auth/decorators/get-user.decorator';
+import { AlertPreferenceDto } from './dto/alert-preference.dto';
+import {
+  Header,
+  Body,
+  Patch,
+  Controller,
+  Get,
+  Param,
+  Query,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -29,13 +39,33 @@ export class ReportsController {
   }
 
   @Get('notifications')
+  @Header('Cache-Control', 'private, no-store')
   @ApiQuery({ name: 'accounts', required: false, enum: ['1'] })
   @ApiQuery({ name: 'details', required: false, enum: ['1'] })
   notifications(
+    @GetUser('id') userId: string,
     @Query('accounts') accounts?: string,
     @Query('details') details?: string,
   ) {
-    return this.reportsService.notifications(accounts === '1', details === '1');
+    return this.reportsService.notifications(
+      accounts === '1',
+      details === '1',
+      userId,
+    );
+  }
+
+  @Patch('notifications')
+  setPreference(
+    @GetUser('id') userId: string,
+    @Body() dto: AlertPreferenceDto,
+  ) {
+    return this.reportsService.setPreference(userId, dto);
+  }
+
+  @Get('changes')
+  @Header('Cache-Control', 'private, no-store')
+  changes(@GetUser('id') userId: string) {
+    return this.reportsService.changes(userId);
   }
 
   @Get('collections')

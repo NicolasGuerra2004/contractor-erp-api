@@ -1,3 +1,6 @@
+import { retireDocument } from '../files/retire-document';
+import { FileFolder } from '../files/enums/file-folder.enum';
+import { checkInvoicePolicy } from './invoice-policy';
 import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import {
   BadRequestException,
@@ -58,6 +61,7 @@ export class InvoicesService {
       paid_at,
       credit_note_number,
       credit_note_date,
+      excess_confirmation,
       ...invoiceData
     } = createInvoiceDto;
 
@@ -101,21 +105,15 @@ export class InvoicesService {
             throw new BadRequestException(
               'DOWN_PAYMENT only allows advance and balance',
             );
-          if (status !== InvoiceStatus.CANCELLED) {
-            const existingInstallment = await invoices.findOne({
-              where: {
-                project: { id: project_id },
-                installment_number,
-                status: Not(InvoiceStatus.CANCELLED),
-              },
-            });
-
-            if (existingInstallment) {
-              throw new ConflictException(
-                `Active invoice for installment #${installment_number} already exists on this project`,
-              );
-            }
-          }
+          if (invoiceData.purchase_order_number != null)
+            invoiceData.purchase_order_number =
+              invoiceData.purchase_order_number.trim() || undefined;
+          await checkInvoicePolicy(
+            manager,
+            project,
+            { ...invoiceData, status },
+            excess_confirmation,
+          );
 
           const resolvedPaidAt =
             status === InvoiceStatus.PAID
@@ -240,7 +238,12 @@ export class InvoicesService {
 
   private async updateInTransaction(
     id: string,
-    { expected_version, project_id, ...toUpdate }: UpdateInvoiceDto,
+    {
+      expected_version,
+      project_id,
+      excess_confirmation,
+      ...toUpdate
+    }: UpdateInvoiceDto,
     manager: EntityManager,
   ) {
     const invoices = manager.getRepository(Invoice);
@@ -330,25 +333,26 @@ export class InvoicesService {
         'DOWN_PAYMENT only allows advance and balance',
       );
 
-    if (
-      nextStatus !== InvoiceStatus.CANCELLED &&
-      (nextInstallment !== currentInvoice.installment_number ||
-        targetProject.id !== currentInvoice.project.id)
-    ) {
-      const duplicate = await invoices.findOne({
-        where: {
-          project: { id: targetProject.id },
-          installment_number: nextInstallment,
-          status: Not(InvoiceStatus.CANCELLED),
-        },
-      });
-
-      if (duplicate && duplicate.id !== id) {
-        throw new ConflictException(
-          `Active invoice for installment #${nextInstallment} already exists on this project`,
-        );
-      }
+    if (toUpdate.purchase_order_number != null) {
+      toUpdate.purchase_order_number = toUpdate.purchase_order_number.trim();
+      if (!toUpdate.purchase_order_number)
+        throw new BadRequestException('Invalid order number');
     }
+    await checkInvoicePolicy(
+      manager,
+      targetProject,
+      {
+        status: nextStatus,
+        total_amount: nextTotal,
+        sii_number: toUpdate.sii_number ?? currentInvoice.sii_number,
+        purchase_order_number:
+          toUpdate.purchase_order_number === undefined
+            ? currentInvoice.purchase_order_number
+            : toUpdate.purchase_order_number,
+      },
+      excess_confirmation,
+      currentInvoice,
+    );
 
     const resolvedPaidAt =
       nextStatus === InvoiceStatus.PAID
@@ -370,7 +374,7 @@ export class InvoicesService {
     return this.findOne(id, invoices);
   }
 
-  async remove(id: string, expectedVersion: number) {
+  async remove(id: string, expectedVersion: number, actor: string) {
     const invoice = await this.findOne(id);
     checkVersion(invoice.version, expectedVersion);
 
@@ -383,13 +387,22 @@ export class InvoicesService {
       );
     }
 
-    const result = await this.invoiceRepository.delete({
-      id,
-      version: expectedVersion,
-      status: InvoiceStatus.PENDING,
-      sii_number: IsNull(),
+    await this.invoiceRepository.manager.transaction(async (manager) => {
+      const result = await manager.getRepository(Invoice).delete({
+        id,
+        version: expectedVersion,
+        status: InvoiceStatus.PENDING,
+        sii_number: IsNull(),
+      });
+      checkVersionedWrite(result);
+      await retireDocument(
+        manager,
+        FileFolder.INVOICES,
+        id,
+        invoice.pdf_path,
+        actor,
+      );
     });
-    checkVersionedWrite(result);
     return { message: `Invoice #${id} deleted successfully` };
   }
 
@@ -465,9 +478,7 @@ export class InvoicesService {
       const driverError = error.driverError as { code?: string };
 
       if (driverError?.code === '23505') {
-        throw new ConflictException(
-          'Duplicate SII number or active installment for this project',
-        );
+        throw new ConflictException('Duplicate SII number');
       }
     }
 

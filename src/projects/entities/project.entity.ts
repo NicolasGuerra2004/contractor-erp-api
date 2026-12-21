@@ -24,6 +24,9 @@ export class Project {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  @Column('boolean', { nullable: true })
+  requires_order: boolean | null;
+
   @Column('int', { default: 1 })
   version: number;
 

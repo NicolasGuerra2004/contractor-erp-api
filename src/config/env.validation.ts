@@ -55,13 +55,19 @@ export const envValidationSchema = Joi.object({
   JWT_SECRET: requiredSecret(32),
   ADMIN_NAME: Joi.string().default('System Admin'),
   ADMIN_EMAIL: Joi.string().email().required(),
-  ADMIN_PASSWORD: requiredSecret(6).custom((value: string, helpers) => {
-    // Same Unicode length checks as LoginUserDto.
-    if (!minLength(value, 6)) return helpers.error('string.min', { limit: 6 });
-    if (!maxLength(value, 50))
-      return helpers.error('string.max', { limit: 50 });
-    return value;
-  }),
+  ADMIN_PASSWORD: requiredSecret(6)
+    .when('NODE_ENV', {
+      is: Joi.valid('development', 'test'),
+      otherwise: Joi.optional(),
+    })
+    .custom((value: string, helpers) => {
+      // Same Unicode length checks as LoginUserDto.
+      if (!minLength(value, 6))
+        return helpers.error('string.min', { limit: 6 });
+      if (!maxLength(value, 50))
+        return helpers.error('string.max', { limit: 50 });
+      return value;
+    }),
   SWAGGER_ENABLED: Joi.boolean().default(
     (env: { NODE_ENV: string }) => env.NODE_ENV !== 'production',
   ),

@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ProjectsService } from '../projects/projects.service';
@@ -19,6 +15,8 @@ describe('InvoicesService', () => {
     delete: jest.Mock;
     update: jest.Mock;
     manager: { transaction: jest.Mock };
+    sum: jest.Mock;
+    create: jest.Mock;
     save: jest.Mock;
     find: jest.Mock;
   };
@@ -36,6 +34,8 @@ describe('InvoicesService', () => {
           run({ getRepository: () => invoiceRepository }),
         ),
       },
+      sum: jest.fn().mockResolvedValue(0),
+      create: jest.fn((data) => data),
       save: jest.fn(),
       find: jest.fn(),
     };
@@ -76,15 +76,17 @@ describe('InvoicesService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('rejects a duplicate active installment', async () => {
+  it('allows multiple issued invoices in the same installment', async () => {
     projectsService.findOneSimple.mockResolvedValue({
-      payment_modality: PaymentModality.INSTALLMENTS,
+      id: 'project-id',
+      total_net: 200,
+      payment_modality: PaymentModality.SINGLE_PAYMENT,
     });
-    invoiceRepository.findOne.mockResolvedValue({ id: 'existing-invoice' });
-
-    await expect(service.create(createDto())).rejects.toThrow(
-      ConflictException,
-    );
+    invoiceRepository.sum.mockResolvedValue(119);
+    await expect(service.create(createDto())).resolves.toMatchObject({
+      installment_number: 1,
+    });
+    expect(invoiceRepository.save).toHaveBeenCalledTimes(1);
   });
 
   it('requires credit note number and date for cancelled invoices', async () => {
@@ -206,7 +208,9 @@ describe('InvoicesService', () => {
     { status: InvoiceStatus.PENDING, sii_number: 42 },
   ])('does not delete protected invoices %j', async (fields) => {
     invoiceRepository.findOne.mockResolvedValue({ id, version: 1, ...fields });
-    await expect(service.remove(id, 1)).rejects.toThrow(BadRequestException);
+    await expect(service.remove(id, 1, 'operator')).rejects.toThrow(
+      BadRequestException,
+    );
     expect(invoiceRepository.delete).not.toHaveBeenCalled();
   });
 
@@ -218,7 +222,7 @@ describe('InvoicesService', () => {
       sii_number: null,
     });
     invoiceRepository.delete.mockResolvedValue({ affected: 1 });
-    await service.remove(id, 1);
+    await service.remove(id, 1, 'operator');
     expect(invoiceRepository.delete).toHaveBeenCalledWith({
       id,
       version: 1,
