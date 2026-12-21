@@ -29,7 +29,7 @@ const {
   checkPrivileges,
   checkOutgoing,
 } = require('./release-access.cjs');
-const { archive, referencesSQL } = require('./document-archive.cjs');
+const { archive, documentReferences } = require('./document-archive.cjs');
 const config = require('../release.config.json');
 // Package versions advance even when the database catalog stays unchanged.
 const apiVersion = require('../package.json').version;
@@ -184,7 +184,7 @@ async function backup(
 }
 
 async function checkDocuments(db, env, mockStorage) {
-  const refs = await db.query(referencesSQL);
+  const refs = await documentReferences(db);
   const storage =
     mockStorage ??
     require('../dist/files/b2-storage').createDocumentStorage({
@@ -280,7 +280,6 @@ async function rollback(source, file, rescue) {
     await verify(runner, before);
     assert.deepEqual((await runner.query(dumpSQL))[0].snapshot, after.snapshot);
     const executor = new MigrationExecutor(source, runner);
-    await executor.undoLastMigration();
     await executor.undoLastMigration();
     await inspect(runner, sourceVersion);
     assert.deepEqual(

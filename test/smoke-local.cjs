@@ -37,7 +37,11 @@ Object.assign(process.env, env, {
   JWT_SECRET: randomUUID(),
   DB_SSL: 'false',
 });
-const source = require('../dist/config/typeorm.config').default;
+// Seed the published schema first, then exercise the complete migration path.
+const source = new DataSource({
+  ...require('../dist/config/typeorm.config').default.options,
+  migrations: [path.join(__dirname, '../dist/database/migrations/*.js')],
+});
 const { AppModule } = require('../dist/app.module');
 const { configureApi } = require('../dist/config/api.config');
 const admin = new DataSource({
@@ -105,7 +109,7 @@ async function run() {
     } finally {
       await legacyDb.destroy();
     }
-    await inspect(source, '0.2.2');
+    await inspect(source, '0.2.3');
     const [legacy] = await source.query(`WITH c AS (
       INSERT INTO clients(name,rut) VALUES ('Historical','11111111-1') RETURNING id)
       INSERT INTO projects(client_id,sheet,date,title,status,total_cost,general_expenses,utilities,total_net)
@@ -146,7 +150,13 @@ async function run() {
     await source.query(
       'GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO ' + role,
     );
-    await privileges('0.2.2');
+    await source.query(
+      'GRANT SELECT,INSERT,UPDATE ON alert_cycles,change_revisions TO ' + role,
+    );
+    await source.query(
+      'GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO ' + role,
+    );
+    await privileges('0.2.3');
     const before = await source.query(historicSQL);
     // Exercise the same maintenance gate with a disposable login on loopback.
     const { Client } = require('pg');
@@ -184,14 +194,14 @@ async function run() {
     );
 
     if (process.env.ERP_RESTORE_TEST === '1') {
-      await backup(source, process.env, '0.2.2', dump, env.ERP_TEST_CONTAINER);
+      await backup(source, process.env, '0.2.3', dump, env.ERP_TEST_CONTAINER);
     }
     mkdirSync(invoiceDir, { recursive: true });
     const bytes = Buffer.from('%PDF-1.7 synthetic historical fixture\n%%EOF');
     writeFileSync(file, bytes);
     assert.deepEqual(
       (await applyReleaseMigration(source)).map((m) => m.name),
-      ['InvoiceWorkflow1797380000000', 'AlertPreferences1797390000000'],
+      ['RetiredDocuments1797400000000'],
     );
     assert.deepEqual(await applyReleaseMigration(source), []);
     await assertBlocked();
@@ -208,38 +218,31 @@ async function run() {
       await resumed.end();
     }
     await source.query('ALTER ROLE ' + role + ' NOLOGIN PASSWORD NULL');
-    await source.query(
-      'GRANT SELECT,INSERT,UPDATE ON alert_cycles,change_revisions TO ' + role,
-    );
-    await source.query(
-      'GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO ' + role,
-    );
-    await privileges('0.2.3');
+    const grantRecovery = () =>
+      source.query(
+        'GRANT SELECT, INSERT(folder,source_id,object_url,retired_by), UPDATE(restored_at,restored_by) ON retired_documents TO ' +
+          role,
+      );
+    await grantRecovery();
+    await privileges('0.2.4');
     assert.deepEqual(await source.query(historicSQL), before);
     if (process.env.ERP_RESTORE_TEST === '1') {
-      const saved = await checkedDump(dump, '0.2.2');
+      const saved = await checkedDump(dump, '0.2.3');
       await verify(source, saved);
       await backup(
         source,
         process.env,
-        '0.2.3',
+        '0.2.4',
         rescue,
         env.ERP_TEST_CONTAINER,
       );
       await rollback(source, dump, rescue);
       await assert.rejects(rollback(source, dump, rescue));
-      await inspect(source, '0.2.2');
+      await inspect(source, '0.2.3');
       assert.deepEqual(await source.query(historicSQL), before);
       await applyReleaseMigration(source);
-      // The temporary role has a random name. Mirror the migration grant again after down/up.
-      await source.query(
-        'GRANT SELECT,INSERT,UPDATE ON alert_cycles,change_revisions TO ' +
-          role,
-      );
-      await source.query(
-        'GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO ' + role,
-      );
-      await privileges('0.2.3');
+      await grantRecovery();
+      await privileges('0.2.4');
       await verify(source, saved);
       // Exercise failed reversions only after the clean down/up round trip.
       await source.query("UPDATE project_orders SET number='Cambio'");
@@ -259,7 +262,13 @@ async function run() {
       );
       await assert.rejects(rollback(source, dump, rescue));
       await source.query('DELETE FROM invoices WHERE sii_number=43');
-      assert.deepEqual(await source.query(historicSQL), before);
+      // Reversing business edits does not erase alert history or revision counters.
+      const [changed] = await source.query(historicSQL);
+      assert.deepEqual(changed.snapshot.invoices, before[0].snapshot.invoices);
+      assert.notDeepEqual(
+        changed.snapshot.change_revisions,
+        before[0].snapshot.change_revisions,
+      );
       await assert.rejects(rollback(source, dump, rescue));
     }
     const [additional] = await source.query(

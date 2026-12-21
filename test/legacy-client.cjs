@@ -53,6 +53,7 @@ withCluster(async (env) => {
       const r = await fetch(base + path, {
         method,
         headers: {
+          'X-ERP-Client-Version': config.previousVersion,
           Authorization: 'Bearer ' + token,
           ...(!form && { 'Content-Type': 'application/json' }),
         },
@@ -71,12 +72,12 @@ withCluster(async (env) => {
     const client =
       (await call('clients')).data[0] ??
       (await call('clients', { name: 'Demo ERP', rut: '11111111-1' }));
-    const create = (sheet, net = 780000) =>
+    const create = (sheet, net = 780000, date = '2026-12-01') =>
       call('projects', {
         sheet,
         client_id: client.id,
         title: 'Obra ' + sheet,
-        date: '2026-12-01',
+        date,
         total_net: net,
         details: [
           {
@@ -90,6 +91,20 @@ withCluster(async (env) => {
       });
 
     const sale = await create(n, 840336);
+    await create(8, 100, '2025-12-31');
+    await create(100, 100, '2025-12-01');
+    await create(12, 100, '2026-01-01');
+    for (const [order, expected] of [
+      ['ASC', [8, 100]],
+      ['DESC', [100, 8]],
+    ]) {
+      const result = await call('projects?month=12&year=2025&order=' + order);
+      assert.deepEqual(
+        result.data.map((r) => r.sheet),
+        expected,
+      );
+    }
+    console.log('Commercial month/year and numeric folio order OK');
 
     for (let i = 0; i < 3; i++) {
       const paid = i < 2,
@@ -137,6 +152,10 @@ withCluster(async (env) => {
     const routeOffline = async (route) => {
       const url = route.request().url();
       if (url.startsWith(web + '/api/v1/')) {
+        assert.equal(
+          route.request().headers()['x-erp-client-version'],
+          config.previousVersion,
+        );
         if (['PATCH', 'POST', 'DELETE'].includes(route.request().method()))
           writes.push(url);
         return route.fulfill({
@@ -179,31 +198,9 @@ withCluster(async (env) => {
       .last();
 
     const shown = await plan.innerText();
-    assert.equal(shown.match(/SII N/g)?.length, 1);
-    assert.match(shown, /Facturado[^\n]+\n\$(600|200)\.000/);
-    console.log(
-      '0.2.2 plan displays a single invoice:',
-      shown.split('\n').slice(5, 9).join(' '),
-    );
-    await page
-      .getByRole('button', {
-        name: /Facturación y cuotas|Facturas/,
-        exact: true,
-      })
-      .last()
-      .click();
-    await page.getByText('Editar factura', { exact: true }).first().waitFor();
-
-    assert.equal(
-      await page.getByText('Editar factura', { exact: true }).count(),
-      3,
-    );
-    await page.getByText('Editar factura', { exact: true }).first().click();
-    await page.getByRole('button', { name: 'Guardar cambios' }).click();
-    await page
-      .getByText(/Esta cuota ya tiene una factura activa/)
-      .first()
-      .waitFor();
+    assert.equal(shown.match(/Factura N/g)?.length, 3);
+    assert.match(shown, /Facturado \$1\.000\.000/);
+    assert.match(shown, /Cobrado \$800\.000/);
     assert.deepEqual(writes, []);
     for (const { path, body, method } of [
       {
@@ -248,7 +245,7 @@ withCluster(async (env) => {
     assert.equal(unchanged.invoices.length, 3);
     assert.equal(unchanged.progress.invoiced, 1000000);
     console.log(
-      '0.2.2 list has 3 invoices. Editor refused. Unpaid closure and unapproved excess blocked.',
+      '0.2.3 shows all 3 invoices. Unpaid closure and unapproved excess blocked.',
     );
     const other = await call('auth/register', {
       email: 'second@example.org',
@@ -298,7 +295,7 @@ withCluster(async (env) => {
               if (cmd === 'plugin:updater|check')
                 return {
                   rid: 1,
-                  currentVersion: '0.2.2',
+                  currentVersion: '0.2.3',
                   version,
                   rawJson: {},
                 };
@@ -312,18 +309,20 @@ withCluster(async (env) => {
         { saved, version: config.targetVersion },
       );
       await pc.goto(web + '/folios');
-      if (saved) await pc.getByText('No se pudo validar la sesión').waitFor();
+      if (saved)
+        await pc
+          .getByText('Obra ' + n, { exact: true })
+          .first()
+          .waitFor();
       else await pc.locator('form').waitFor();
       await pc
         .getByRole('button', { name: 'Actualizar a ' + config.targetVersion })
         .click();
-      await pc
-        .getByText(saved ? /No se pudo verificar/ : /Guarda y cierra/)
-        .waitFor();
-      assert.equal(await pc.evaluate(() => window.attempts), saved ? 1 : 0);
+      await pc.getByText(/No se pudo verificar/).waitFor();
+      assert.equal(await pc.evaluate(() => window.attempts), 1);
       await pc.context().close();
     }
-    const version = { 'X-ERP-Client-Version': config.targetVersion };
+    const version = { 'X-ERP-Client-Version': config.previousVersion };
     for (const [i, jwt] of [token, other.token].entries()) {
       const auth = {
         Authorization: 'Bearer ' + jwt,
@@ -353,7 +352,10 @@ withCluster(async (env) => {
           body: JSON.stringify(body),
         });
         assert.equal(result.status, 426, path);
-        assert.equal((await result.json()).minimum, config.targetVersion);
+        assert.equal(
+          (await result.json()).minimum,
+          config.minimumClientVersion,
+        );
       }
       const restored = await fetch(base + 'auth/check-status', {
         headers: { ...auth, ...version },
@@ -371,12 +373,148 @@ withCluster(async (env) => {
       console.log(
         'PC',
         i + 1,
-        'old session denied before business logic, update requested, compatible session restored.',
+        'unversioned requests denied, session and financial balances preserved.',
       );
     }
     await boot(null);
+    await exerciseRecovery();
+    const pc = await browser.newPage({ serviceWorkers: 'block' });
+    pc.setDefaultTimeout(8000);
+    pc.on('dialog', (dialog) => dialog.accept());
+    await pc.route('**/*', routeOffline);
+    await pc.addInitScript((t) => localStorage.setItem('erp_token', t), token);
+    await pc.goto(web + '/folios/detalle/' + n);
+    await pc
+      .getByRole('button', { name: 'Factura N.º ' + (n + 2), exact: true })
+      .first()
+      .click();
+    await pc.locator('dialog input[type=file]').setInputFiles({
+      name: 'replacement.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from(pdf([['New invoice']])),
+    });
+    const replaced = pc.waitForResponse(
+      (r) =>
+        r.url().includes('/files/invoices/') && r.request().method() === 'POST',
+    );
+    await pc.getByRole('button', { name: 'Guardar cambios' }).click();
+    const uploaded = await replaced;
+    assert.equal(uploaded.status(), 201);
+    const invoice = await uploaded.json();
+    const checked = await call('projects/' + n);
+    assert.deepEqual(checked.progress, unchanged.progress);
+    assert.equal(
+      checked.invoices.find((r) => r.id === invoice.id).pdf_path,
+      invoice.url,
+    );
+    assert.ok(
+      (await call('retired-documents')).data.some(
+        (r) => r.source_id === invoice.id,
+      ),
+    );
+    await pc.context().close();
     console.log(
-      '0.2.2 login detects update but blocks installation. Manual download required.',
+      'Published 0.2.3 UI replaced invoice PDF without changing balances',
+    );
+    async function exerciseRecovery() {
+      const auth = { ...version, Authorization: 'Bearer ' + token };
+      const state = async () => (await call('retired-documents')).data;
+      const file = (name) => {
+        const data = new FormData();
+        const bytes = Buffer.from(pdf([[name]]));
+        data.append(
+          'file',
+          new Blob([bytes], { type: 'application/pdf' }),
+          name + '.pdf',
+        );
+        return { data, bytes };
+      };
+      const record = await create(n + 10);
+      const upload = 'files/projects/' + record.id + '?expected_version=';
+      const original = file('Original');
+      const first = await call(upload + 1, original.data);
+      const second = await call(upload + 2, file('New').data);
+      assert.equal(second.version, 3);
+      assert.equal(
+        (await fetch(origin + first.url, { headers: auth })).status,
+        404,
+      );
+      assert.equal(
+        (
+          await fetch(base + upload + 2, {
+            method: 'POST',
+            headers: auth,
+            body: file('Stale').data,
+          })
+        ).status,
+        409,
+      );
+      const [entry] = await state();
+      assert.equal((await state()).length, 1);
+      assert.equal(entry.source_id, record.id);
+      assert.equal(entry.retired_by, (await call('auth/check-status')).id);
+      assert.ok(!entry.object_url && entry.has_current && entry.allowed);
+      assert.equal(
+        (
+          await fetch(base + 'retired-documents', {
+            headers: { ...version, Authorization: 'Bearer ' + other.token },
+          })
+        ).status,
+        403,
+      );
+      const action = 'retired-documents/' + entry.id;
+      const confirmed = { confirmed: true, revision: entry.revision };
+      const copy = await fetch(base + action + '/copy', {
+        method: 'POST',
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify(confirmed),
+      });
+      assert.ok(copy.ok);
+      assert.deepEqual(Buffer.from(await copy.arrayBuffer()), original.bytes);
+      assert.deepEqual(
+        await call(action + '/restore', { ...confirmed, replace: true }),
+        { restored: true },
+      );
+      assert.equal(
+        (
+          await fetch(base + action + '/restore', {
+            method: 'POST',
+            headers: { ...auth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...confirmed, replace: true }),
+          })
+        ).status,
+        409,
+      );
+      const live = await call('projects/' + record.id);
+      assert.equal(live.pdf_path, first.url);
+      assert.equal(live.version, 4);
+      const restored = await fetch(origin + first.url, { headers: auth });
+      assert.deepEqual(
+        Buffer.from(await restored.arrayBuffer()),
+        original.bytes,
+      );
+      assert.equal(
+        (await fetch(origin + second.url, { headers: auth })).status,
+        404,
+      );
+      await call(
+        'projects/' + record.id + '?expected_version=4',
+        undefined,
+        'DELETE',
+      );
+      const deleted = await state();
+      assert.equal(deleted.length, 2);
+      assert.ok(deleted.every((e) => !e.allowed));
+      assert.equal(
+        (await fetch(origin + first.url, { headers: auth })).status,
+        404,
+      );
+      console.log(
+        '0.2.3 -> 0.2.4 replacement, unlink, audit, stale write, private copy and byte-exact recovery OK',
+      );
+    }
+    console.log(
+      '0.2.3 login reaches the simulated updater. No installation executed.',
     );
   } finally {
     await browser?.close();
@@ -384,6 +522,6 @@ withCluster(async (env) => {
     process.chdir(prior);
   }
 }).catch((e) => {
-  console.error(e.name, e.message);
+  console.error(e.stack);
   process.exitCode = 1;
 });

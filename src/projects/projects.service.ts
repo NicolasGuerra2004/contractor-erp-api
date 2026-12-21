@@ -1,3 +1,5 @@
+import { retireDocument } from '../files/retire-document';
+import { searchProjects } from './project-search';
 import { ProjectOrder } from './entities/project-order.entity';
 import { DocumentStorage } from '../files/document-storage';
 import { FileFolder } from '../files/enums/file-folder.enum';
@@ -26,7 +28,6 @@ import { isUUID } from 'class-validator';
 import {
   DataSource,
   EntityManager,
-  Brackets,
   Not,
   QueryFailedError,
   Repository,
@@ -158,23 +159,7 @@ export class ProjectsService {
       .createQueryBuilder('p')
       .innerJoinAndSelect('p.client', 'c');
     const term = search?.trim();
-    if (term) {
-      const identifier = this.parseFolioIdentifier(term);
-      list.andWhere(
-        new Brackets((where) => {
-          where.where('p.title ILIKE :term OR c.name ILIKE :term', {
-            term: '%' + term.replace(/[\\%_]/g, '\\$&') + '%',
-          });
-          if (identifier)
-            where.orWhere(
-              identifier.additional_number === undefined
-                ? 'p.sheet = :sheet'
-                : '(p.sheet = :sheet AND p.additional_number = :additional_number)',
-              identifier,
-            );
-        }),
-      );
-    }
+    const rank = term && searchProjects(list, term);
     if (month) list.andWhere('EXTRACT(MONTH FROM p.date) = :month', { month });
     if (year) list.andWhere('EXTRACT(YEAR FROM p.date) = :year', { year });
     const counts: Partial<Record<ProjectStatus, number>> = {};
@@ -193,8 +178,9 @@ export class ProjectsService {
         ? (counts[status] ?? 0)
         : Object.values(counts).reduce((a, b) => a + b, 0)
       : await list.getCount();
+    if (rank) list.orderBy(rank, 'ASC');
     const data = await list
-      .orderBy('p.sheet', order ?? 'DESC')
+      .addOrderBy('p.sheet', order ?? 'DESC')
       .addOrderBy('p.additional_number', 'ASC')
       .limit(limit)
       .offset(offset)
@@ -650,7 +636,7 @@ export class ProjectsService {
     }
   }
 
-  async remove(id: string, expectedVersion: number) {
+  async remove(id: string, expectedVersion: number, actor: string) {
     try {
       return await this.dataSource.transaction(async (manager) => {
         const projects = manager.getRepository(Project);
@@ -663,6 +649,13 @@ export class ProjectsService {
 
         const result = await projects.delete({ id, version: expectedVersion });
         checkVersionedWrite(result);
+        await retireDocument(
+          manager,
+          FileFolder.PROJECTS,
+          id,
+          project.pdf_path,
+          actor,
+        );
         return {
           message: `Project sheet #${project.commercial_sheet} deleted successfully`,
         };

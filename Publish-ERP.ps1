@@ -43,9 +43,8 @@ $previousApi = $previousVersion
 if ($releaseConfig.PSObject.Properties['previousApiVersion']) { $previousApi = $releaseConfig.previousApiVersion }
 $frontendOnly = $version -cne $webVersion
 if ($webVersion -cne $releaseConfig.targetVersion -or [version]$webVersion -le [version]$previousVersion -or
-    ($previousVersion -ceq '0.2.2' -and ($frontendOnly -or $webVersion -cne '0.2.3' -or $previousApi -cne $previousVersion)) -or
-    ([version]$previousVersion -lt [version]'0.2.2') -or
-    ($frontendOnly -and ($version -cne $previousApi -or [version]$version -lt [version]'0.2.3'))) {
+    $previousVersion -cne '0.2.3' -or $previousApi -cne $previousVersion -or
+    $frontendOnly -or $webVersion -cne '0.2.4') {
   throw 'Este relevo exige la candidata completa y su referencia anterior.'
 }
 $logs = Join-Path $api 'release.local'
@@ -117,7 +116,8 @@ function Find-PreviousUpdates {
     } catch { }
   }
   if ($matches.Count -eq 0) { return $null }
-  return ($matches | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+  if ($matches.Count -ne 1) { throw 'Origen duplicado. Indique -PreviousUpdates explícitamente.' }
+  return $matches[0].FullName
 }
 function Find-ReleasePackage {
   $root = Join-Path $web 'release.local'
@@ -235,6 +235,7 @@ if (!$Simulate -and $Release) {
 }
 
 $componentSummary = Get-ComponentSummary
+Write-ReleaseEvent "Transicion completa $previousApi -> $version | Web y Windows $webVersion | Cliente minimo $minimumClient"
 Write-ReleaseEvent ("v{0} Simulate={1} Componentes={2} DeteccionConcluyente={3}" -f
   $webVersion, $Simulate, ($componentSummary.Components -join ','), $componentSummary.Conclusive)
 if (!$componentSummary.Conclusive) {
@@ -497,6 +498,7 @@ try {
         }
       }
       if ($done.Count -ge 4) { Assert-RevisionCredentials }
+      if ($done.Count -eq 4) { Invoke-WriterCheck 'staged' }
       if ($done.Count -ge 5) { Assert-ActiveRevision; Test-ApiAccess }
     }
   }
@@ -533,10 +535,17 @@ try {
       $remove = @()
       if ($previousApi -eq '0.2.2') { $remove += '--remove-secrets=DB_USERNAME,ADMIN_PASSWORD' }
       gcloud.cmd run deploy $service --project=$project --region=$region --image=$pinned --revision-suffix=$suffix --no-traffic @remove "--update-secrets=DB_PASSWORD=erp-api-writer-password:$($writer.key)" "--update-env-vars=DB_USERNAME=$login,ERP_MIN_CLIENT_VERSION=$minimumClient" --quiet
+      if ($LASTEXITCODE) { throw 'No se pudo crear la revision sin trafico.' }
+      Assert-RevisionCredentials
+      Invoke-WriterCheck 'staged'
     }
     Invoke-Checkpoint 'Activar el 100 por ciento del trafico en la revision nueva' $api {
       Assert-RevisionCredentials
+      Invoke-WriterCheck 'staged'
       gcloud.cmd run services update-traffic $service --project=$project --region=$region "--to-revisions=$revision=100" --quiet
+      if ($LASTEXITCODE) { throw 'No se pudo activar la revision.' }
+      Assert-ActiveRevision
+      Test-ApiAccess
     }
     Invoke-Checkpoint 'Habilitar escrituras solo para la revision nueva' $api {
       Assert-RevisionCredentials

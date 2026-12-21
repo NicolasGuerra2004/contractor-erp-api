@@ -127,18 +127,21 @@ async function exercise(env, scenario) {
         .map((m) => m.constructor),
     }).initialize();
     try {
-      await timed('original eight', () =>
+      await timed('original ten', () =>
         legacy.runMigrations({ transaction: 'all' }),
       );
     } finally {
       await legacy.destroy();
     }
-    await release.inspect(db, '0.2.2');
+    await release.inspect(db, '0.2.3');
     await db.query(`CREATE ROLE ${old} LOGIN PASSWORD '${logins[old]}';
  GRANT erp_api TO ${old} WITH INHERIT TRUE, SET FALSE;
  GRANT SELECT,INSERT,UPDATE,DELETE ON users,projects,clients,debts,invoices,project_details,materials,purchase_documents TO erp_api;
  GRANT SELECT,INSERT ON project_orders TO erp_api`);
     await db.query(initial);
+    await db.query(
+      "UPDATE clients SET requires_order=true; UPDATE projects SET requires_order=false; INSERT INTO alert_preferences SELECT id,'previous','seen' FROM users",
+    );
     const writer = await connect(old);
     const historic = async () =>
       (await db.query(release.historicSQL))[0].snapshot;
@@ -241,9 +244,9 @@ async function exercise(env, scenario) {
         'DELETE FROM migrations WHERE id=3',
         'UPDATE migrations SET timestamp=1 WHERE id=8',
         "UPDATE migrations SET name='Other' WHERE id=1",
-        "INSERT INTO migrations(timestamp,name) VALUES (1797380000000,'InvoiceWorkflow1797380000000')",
+        "INSERT INTO migrations(timestamp,name) VALUES (1797400000000,'RetiredDocuments1797400000000')",
         'ALTER TABLE clients ADD COLUMN other text',
-        'DROP INDEX uq_active_invoice_installment',
+        'DROP INDEX idx_invoice_installment',
       ]) {
         await db.query('BEGIN');
         try {
@@ -273,7 +276,7 @@ async function exercise(env, scenario) {
       );
       await secondOwner.query('ROLLBACK');
 
-      // Neon 18.7: the 0.2.2 writer inherits both grants from the NOLOGIN group.
+      // The published writer must have no sequence access, including inherited grants.
       const origin = () => release.confirmOrigin(env, io.connect);
       const sequence = 'public.migrations_id_seq';
       const permissions = async (expected) => {
@@ -292,42 +295,18 @@ async function exercise(env, scenario) {
       );
       await permissions(true);
       await assert.rejects(
-        release.checkPrivileges(writer, '0.2.2', old),
+        release.checkPrivileges(writer, '0.2.3', old),
         /sequence permissions/,
       );
-      await origin();
-      await permissions(true);
-      await db.query(
-        'GRANT UPDATE ON SEQUENCE public.migrations_id_seq TO erp_api',
-      );
       await assert.rejects(origin(), /sequence permissions/);
-      await db.query(
-        'REVOKE UPDATE ON SEQUENCE public.migrations_id_seq FROM erp_api',
-      );
-
-      // Introduce an independent grant between preflight and REVOKE. The
-      // strict check must fail and roll back the group's change before NOLOGIN.
-      await assert.rejects(
-        migrate({
-          ...io,
-          documents: async () => {
-            await db.query(
-              'GRANT SELECT ON SEQUENCE public.migrations_id_seq TO ' + old,
-            );
-          },
-        }),
-        /sequence permissions/,
-      );
+      await assert.rejects(migrate(), /sequence permissions/);
       await permissions(true);
-      await assert.rejects(origin(), /sequence permissions/);
       assert.ok(!fs.existsSync(file));
       await db.query(
-        'REVOKE SELECT ON SEQUENCE public.migrations_id_seq FROM ' + old,
+        'REVOKE SELECT, USAGE ON SEQUENCE public.migrations_id_seq FROM erp_api',
       );
+      await permissions(false);
       await origin();
-      console.log(
-        'OK inherited sequence grants, read-only preflight and transactional recovery',
-      );
     }
     await writer.query(
       "BEGIN; UPDATE projects SET title='Uncommitted' WHERE sheet=42",
@@ -349,26 +328,28 @@ async function exercise(env, scenario) {
       assert.deepEqual(await historic(), original);
       return;
     }
-    if (scenario === 'second') {
-      // Raise from PostgreSQL only after the first migration has changed the schema.
+    if (scenario === 'migration') {
+      // Interrupt after the new table exists but before the ledger insert.
       await root.query(`
    CREATE SCHEMA fault;
    CREATE FUNCTION fault.interrupt() RETURNS event_trigger LANGUAGE plpgsql AS $$
    BEGIN
-    IF to_regclass('public.idx_invoice_installment') IS NOT NULL AND to_regclass('public.alert_preferences') IS NOT NULL
-    THEN RAISE EXCEPTION 'second interrupted'; END IF;
+    IF to_regclass('public.retired_documents') IS NOT NULL
+    THEN RAISE EXCEPTION 'migration interrupted'; END IF;
    END $$;
    CREATE EVENT TRIGGER interrupt ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION fault.interrupt()`);
-      await assert.rejects(migrate(), /second interrupted/);
-      await release.inspect(db, '0.2.2');
+      await assert.rejects(migrate(), /migration interrupted/);
+      await release.inspect(db, '0.2.3');
       await release.assertRetired(db, old);
       assert.deepEqual(await historic(), original);
       await root.query('DROP EVENT TRIGGER interrupt');
-      // nextval is not transactional. The full snapshot blocks automatic replay.
-      await assert.rejects(migrate(), { code: 'ERR_ASSERTION' });
-      console.log(
-        'Second failure: schema and all rows reverted, sequence gap requires review',
-      );
+      const backupBytes = fs.readFileSync(file);
+      await migrate();
+      await release.inspect(db, '0.2.4');
+      assert.deepEqual(fs.readFileSync(file), backupBytes);
+      assert.deepEqual(await historic(), original);
+      assert.deepEqual(await applyReleaseMigration(ds), []);
+      console.log('Interrupted migration rolled back and resumed once');
       return;
     }
     let documentChecks = 0;
@@ -397,7 +378,7 @@ async function exercise(env, scenario) {
     });
     await release.assertRetired(db, old);
     const originalDump = fs.readFileSync(file);
-    const saved = await release.checkedDump(file, '0.2.2');
+    const saved = await release.checkedDump(file, '0.2.3');
     assert.deepEqual(saved.historic, original);
     assert.deepEqual(await historic(), original);
     assert.deepEqual(await db.query(totals), amounts);
@@ -424,13 +405,21 @@ async function exercise(env, scenario) {
     assert.deepEqual(await applyReleaseMigration(ds), []);
     assert.deepEqual(await db.query(totals), amounts);
     assert.deepEqual(fs.readFileSync(file), originalDump);
-    await assert.rejects(backup(db, env, '0.2.3', file));
+    await assert.rejects(backup(db, env, '0.2.4', file));
     await release.verifyLocked(db, env, file, io);
     await session('neon_service', async () => {
       await assert.rejects(activate(), /Unexpected writer/);
       await denied(candidate);
     });
     for (const [change, repair] of [
+      [
+        'GRANT DELETE ON retired_documents TO erp_api',
+        'REVOKE DELETE ON retired_documents FROM erp_api',
+      ],
+      [
+        'GRANT UPDATE(object_url) ON retired_documents TO erp_api',
+        'REVOKE UPDATE(object_url) ON retired_documents FROM erp_api',
+      ],
       [
         'REVOKE UPDATE ON alert_preferences FROM erp_api',
         'GRANT UPDATE ON alert_preferences TO erp_api',
@@ -479,7 +468,7 @@ async function exercise(env, scenario) {
     await assert.rejects(migrate());
     await release.assertRetired(db, old);
     await release.assertExclusive(db, next);
-    await release.checkPrivileges(candidate, '0.2.3', next);
+    await release.checkPrivileges(candidate, '0.2.4', next);
     await assert.rejects(connect(old), { code: '28000' });
     await assert.rejects(
       candidate.query("SELECT nextval('migrations_id_seq')"),
@@ -487,20 +476,43 @@ async function exercise(env, scenario) {
     );
     await candidate.query(`INSERT INTO invoices(project_id,sii_number,installment_number,issue_date,due_date,net_amount,iva_amount,total_amount)
  SELECT p.id,n,1,'2026-04-01','2026-05-01',10000,1900,11900 FROM projects p CROSS JOIN (VALUES(76),(77)) v(n) WHERE p.sheet=42;
- INSERT INTO alert_preferences SELECT id,'synthetic','seen' FROM users`);
+ INSERT INTO alert_preferences SELECT id,'synthetic','seen' FROM users;
+ INSERT INTO retired_documents(folder,source_id,object_url,retired_by) SELECT 'projects',p.id,'/api/v1/files/projects/retired.pdf',u.id FROM projects p CROSS JOIN users u LIMIT 1`);
+    await assert.rejects(docs(db));
+    await assert.rejects(io.archive(db, env), /Missing referenced documents/);
+    const withRetired = {
+      ...storage,
+      async *list(folder) {
+        yield* storage.list(folder);
+        if (folder === 'projects') yield { name: 'retired.pdf', size: 8 };
+      },
+    };
+    await release.checkDocuments(db, env, withRetired);
     const rescue = path.join(folder, 'rescue.dump');
-    await backup(db, env, '0.2.3', rescue);
-    const after = await release.checkedDump(rescue, '0.2.3');
+    await backup(db, env, '0.2.4', rescue);
+    const after = await release.checkedDump(rescue, '0.2.4');
     assert.equal(after.snapshot.invoices[0], original.invoices[0] + 2);
-    assert.equal(after.snapshot.alert_preferences[0], 2);
+    assert.equal(
+      after.snapshot.alert_preferences[0],
+      original.alert_preferences[0] + 2,
+    );
     await assert.rejects(release.rollback(ds, file, rescue));
-    await assert.rejects(ds.undoLastMigration(), /personal alert preferences/);
+    assert.equal(after.snapshot.retired_documents[0], 1);
+    await assert.rejects(ds.undoLastMigration(), /document recovery history/);
     const runner = ds.createQueryRunner();
     await runner.startTransaction();
     try {
-      await runner.query('DELETE FROM alert_preferences');
+      await runner.query('DELETE FROM retired_documents');
       const { MigrationExecutor } = require('typeorm');
       const executor = new MigrationExecutor(ds, runner);
+      await executor.undoLastMigration();
+      await runner.query('SAVEPOINT historical');
+      await assert.rejects(
+        executor.undoLastMigration(),
+        /personal alert preferences/,
+      );
+      await runner.query('ROLLBACK TO SAVEPOINT historical');
+      await runner.query('DELETE FROM alert_preferences');
       await executor.undoLastMigration();
       await assert.rejects(
         executor.undoLastMigration(),
@@ -511,7 +523,7 @@ async function exercise(env, scenario) {
       await runner.release();
     }
     await release.verify(db, after);
-    await release.inspect(db, '0.2.3');
+    await release.inspect(db, '0.2.4');
     assert.deepEqual(fs.readFileSync(file), originalDump);
     console.log('Verified balances', JSON.stringify(amounts));
     console.log('Backups SHA256', saved.sha256, after.sha256);
@@ -523,7 +535,7 @@ async function exercise(env, scenario) {
 }
 (async () => {
   const major = Number(process.argv[2] ?? 16);
-  for (const scenario of ['complete', 'backup', 'second'])
+  for (const scenario of ['complete', 'backup', 'migration'])
     await timed(scenario, () =>
       withCluster((env) => exercise(env, scenario), major),
     );

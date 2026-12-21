@@ -15,6 +15,40 @@ async function main(args) {
   const real = args.at(-1) === '--private';
   if (real) args.pop();
   const [action, id] = args;
+  if (action === 'space') {
+    assert.ok(!real && args.length === 1, 'Local simulation only');
+    const { storage } = require('../test/release-fixture.cjs');
+    const { storageReport, usage } = require('./storage-report.cjs');
+    const db = {
+      query: async (sql) =>
+        sql.includes('pg_database_size') || sql.includes('last_loss')
+          ? []
+          : [{ folder: 'projects', url: '/api/v1/files/projects/base.pdf' }],
+    };
+    console.log(
+      'Simulación local de almacenamiento, sin consumo real ni borrado',
+    );
+    const quotas = {
+      postgresQuota: Number(process.env.ERP_POSTGRES_QUOTA_BYTES),
+      documentQuota: Number(process.env.ERP_DOCUMENT_QUOTA_BYTES),
+    };
+    const simulation = (quota) =>
+      [0.8, 0.9].map((ratio) => usage(Math.ceil(quota * ratio), quota, true));
+    console.log(
+      JSON.stringify(
+        {
+          inventory: await storageReport(db, storage, quotas),
+          simulatedThresholds: {
+            postgres: simulation(quotas.postgresQuota),
+            documents: simulation(quotas.documentQuota),
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
   const offline = ['restore', 'verify'].includes(action);
   assert.ok(offline || ['inventory', 'backup'].includes(action));
   assert.equal(args.length, offline ? 2 : 1);
@@ -81,7 +115,7 @@ async function main(args) {
 }
 main(process.argv.slice(2)).catch(() => {
   console.error(
-    'No se pudo completar la operación. Revise el inventario, la integridad y los permisos. Uso: node scripts/documents.cjs inventory|backup|verify <id>|restore <id> [--private]',
+    'No se pudo completar la operación. Revise el inventario, la integridad y los permisos. Uso: node scripts/documents.cjs space|inventory|backup|verify <id>|restore <id> [--private]',
   );
   process.exitCode = 1;
 });

@@ -134,7 +134,10 @@ function fixture(t) {
           latestReadyRevisionName: state.ready ?? state.name,
           latestCreatedRevisionName: state.name,
           traffic: [
-            { revisionName: state.name, percent: state.percent ?? 100 },
+            {
+              revisionName: state.serving ?? state.name,
+              percent: state.percent ?? 100,
+            },
           ],
           conditions: [{ type: 'Ready', status: 'True' }],
         },
@@ -144,7 +147,10 @@ function fixture(t) {
       return JSON.stringify({
         metadata: { name: state.name },
         spec: spec(),
-        status: { imageDigest: state.resolved },
+        status: {
+          imageDigest: state.resolved,
+          conditions: [{ type: 'Ready', status: state.condition ?? 'True' }],
+        },
       });
     }
     if (command === 'run jobs describe')
@@ -337,12 +343,29 @@ void test('legacy drift, numeric pin, interrupted Verify, web only and next back
   await assert.rejects(run('issue'));
   assert.equal(state.adds, 1);
   const pending = read();
+  const serving = state.name;
   activate('latest');
   await assert.rejects(run('candidate'));
   activate('1');
   await assert.rejects(run('candidate'));
   activate('7');
   await run('candidate');
+  state.serving = state.ready = serving;
+  await run('staged');
+  await assert.rejects(run('verify'));
+  state.condition = 'Unknown';
+  await assert.rejects(run('staged'));
+  state.condition = 'True';
+  state.ready = 'unrelated';
+  await assert.rejects(run('staged'));
+  state.ready = serving;
+  state.percent = 99;
+  await assert.rejects(run('staged'));
+  state.percent = 100;
+  await run('staged');
+  assert.equal(state.adds, 1);
+  delete state.serving;
+  delete state.ready;
   await assert.rejects(run('verify', { id: 'C'.repeat(64) }));
   await assert.rejects(
     run('verify', {
@@ -370,16 +393,37 @@ void test('legacy drift, numeric pin, interrupted Verify, web only and next back
     },
   });
   const writes = state.writes;
-  options.config = { previousVersion: '0.2.3', previousPackage: options.id };
+  options.config = {
+    ...options.config,
+    previousVersion: '0.2.3',
+    previousPackage: options.id,
+  };
   options.id = 'D'.repeat(64);
   await run('web');
   assert.ok(read() === verified && state.writes === writes);
   options.version = '0.2.4';
   entries.set(secret + ':2', 'disabled');
   entries.set(secret + ':3', 'destroyed');
+  const origin023 = state.name;
+  const pinned = state.image;
+  state.image = pinned.replace(/1{64}/, '9'.repeat(64));
+  await assert.rejects(run('issue'));
+  state.image = pinned;
+  vars.DB_PASSWORD.valueFrom.secretKeyRef.key = 'latest';
+  await assert.rejects(run('issue'));
+  vars.DB_PASSWORD.valueFrom.secretKeyRef.key = '7';
   await run('issue');
   await run('resume');
+  await run('resume');
   activate('11');
+  state.serving = state.ready = origin023;
+  await run('staged');
+  await assert.rejects(run('verify'));
+  state.percent = 99;
+  await assert.rejects(run('staged'));
+  state.percent = 100;
+  delete state.serving;
+  delete state.ready;
   vars.JWT_SECRET.valueFrom.secretKeyRef.key = 'latest';
   await assert.rejects(run('verify'));
   vars.JWT_SECRET.valueFrom.secretKeyRef.key = '1';

@@ -1,3 +1,5 @@
+import { retireDocument } from '../files/retire-document';
+import { FileFolder } from '../files/enums/file-folder.enum';
 import { checkInvoicePolicy } from './invoice-policy';
 import { ProjectStatus } from '../projects/enums/projects-status.enum';
 import {
@@ -372,7 +374,7 @@ export class InvoicesService {
     return this.findOne(id, invoices);
   }
 
-  async remove(id: string, expectedVersion: number) {
+  async remove(id: string, expectedVersion: number, actor: string) {
     const invoice = await this.findOne(id);
     checkVersion(invoice.version, expectedVersion);
 
@@ -385,13 +387,22 @@ export class InvoicesService {
       );
     }
 
-    const result = await this.invoiceRepository.delete({
-      id,
-      version: expectedVersion,
-      status: InvoiceStatus.PENDING,
-      sii_number: IsNull(),
+    await this.invoiceRepository.manager.transaction(async (manager) => {
+      const result = await manager.getRepository(Invoice).delete({
+        id,
+        version: expectedVersion,
+        status: InvoiceStatus.PENDING,
+        sii_number: IsNull(),
+      });
+      checkVersionedWrite(result);
+      await retireDocument(
+        manager,
+        FileFolder.INVOICES,
+        id,
+        invoice.pdf_path,
+        actor,
+      );
     });
-    checkVersionedWrite(result);
     return { message: `Invoice #${id} deleted successfully` };
   }
 

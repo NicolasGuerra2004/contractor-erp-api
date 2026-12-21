@@ -158,3 +158,19 @@ Desktop.ini
 /credentials/
 /private/
 *.old
+
+# Disposable local tests and generated diagnostics
+/local-tests/
+/tmp/
+*.local.test.*
+*.local.spec.*
+*.local.e2e-spec.*
+*.local.trace.zip
+*.local.har
+*.local.webm
+/junit.xml
+/.cache/
+/playwright/.auth/
+*.local.png
+*.local.pdf
+*.local.html

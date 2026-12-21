@@ -4,8 +4,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DataSource, MigrationExecutor, QueryRunner } from 'typeorm';
 
-export const sourceVersion = '0.2.2';
-export const targetVersion = '0.2.3';
+export const sourceVersion = '0.2.3';
+export const targetVersion = '0.2.4';
 export const previous = [
   'InitialSchema1797278184130',
   'AuditHardening1797280876087',
@@ -15,11 +15,10 @@ export const previous = [
   'FolioWorkflow1797350000000',
   'PaymentPlans1797360000000',
   'ClosureAdjustmentsAndAdditionalProjects1797370000000',
-];
-export const pending = [
   'InvoiceWorkflow1797380000000',
   'AlertPreferences1797390000000',
 ];
+export const pending = ['RetiredDocuments1797400000000'];
 export const current = [...previous, ...pending];
 
 // Pin the compiler output used by the job and the host, including module-level constants.
@@ -44,9 +43,14 @@ const compiled = {
     'faf372731f5fb17fedb85a84647dc873439e1e1610502b6997cf575544dd3bcf',
   '1797390000000-AlertPreferences.js':
     '3bb42954eb0e45c389fc6397f03f925779ac17bdbdc4273aacc03916a6f0c3c9',
+  '1797400000000-RetiredDocuments.js':
+    'bddb8b89196a5fa148614409f211495853b8ea8cd8f10af41e92c2604f62bfd1',
 };
 export function checkReleaseFiles() {
-  const dir = join(__dirname, 'migrations');
+  checkDirectory('migrations', compiled);
+}
+function checkDirectory(folder: string, compiled: Record<string, string>) {
+  const dir = join(__dirname, folder);
   if (!isDeepStrictEqual(readdirSync(dir).sort(), Object.keys(compiled).sort()))
     throw Error('Unexpected compiled migration files');
   for (const [name, hash] of Object.entries(compiled)) {
@@ -86,9 +90,9 @@ const catalog = `WITH relations AS (
 SELECT encode(sha256(convert_to(string_agg(item,chr(10) ORDER BY item COLLATE "C"),'UTF8')),'hex') AS fingerprint FROM definitions`;
 const fingerprints = {
   [sourceVersion]:
-    'ddfd4959bdd63e7c3ef9f62925515d12dae149233820eda853c0b8a9e4a60724',
-  [targetVersion]:
     '8e78f1451a194dcd5b2532c6e31e31135ce5ab9300d1e0144747c26b157a64b9',
+  [targetVersion]:
+    '8b56bcf47a906a679d828630e0b106a37572ca20bf413f4715e7d2d6d06ca714',
 };
 export async function inspectSchema(db: Pick<QueryRunner, 'query'>) {
   const rows = (await db.query(
@@ -116,6 +120,7 @@ export async function applyReleaseMigration(
   validate?: (runner: QueryRunner) => Promise<void>,
 ) {
   checkReleaseFiles();
+  const expected = targetVersion;
   const names = db.migrations.map((m) => m.name ?? m.constructor.name).sort();
   if (!isDeepStrictEqual(names, [...current].sort()))
     throw Error('Unexpected TypeORM migration list');
@@ -127,11 +132,13 @@ export async function applyReleaseMigration(
     await runner.query("SET LOCAL TIME ZONE 'UTC'");
     await runner.query('SET LOCAL search_path=public');
     await runner.query('LOCK TABLE public.migrations IN ACCESS EXCLUSIVE MODE');
-    if ((await inspectSchema(runner)) === targetVersion) {
+    const origin = await inspectSchema(runner);
+    if (origin === expected) {
       await validate?.(runner);
       await runner.commitTransaction();
       return [];
     }
+    if (origin !== sourceVersion) throw Error('Unexpected migration origin');
     const executor = new MigrationExecutor(db, runner);
     executor.transaction = 'all';
     const applied = await executor.executePendingMigrations();
@@ -140,7 +147,7 @@ export async function applyReleaseMigration(
         applied.map((m) => m.name),
         pending,
       ) ||
-      (await inspectSchema(runner)) !== targetVersion
+      (await inspectSchema(runner)) !== expected
     )
       throw Error('Unexpected migration result');
     await validate?.(runner);

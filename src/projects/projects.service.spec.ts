@@ -524,7 +524,7 @@ describe('ProjectsService', () => {
     });
     projects.existsBy.mockResolvedValue(true);
 
-    await expect(service.remove('original-id', 1)).rejects.toThrow(
+    await expect(service.remove('original-id', 1, 'operator')).rejects.toThrow(
       BadRequestException,
     );
   });

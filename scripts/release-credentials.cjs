@@ -78,7 +78,9 @@ function inspectSpec(spec, env, login, version, legacy, stage) {
       item &&
         !('value' in item) &&
         ref?.name === name &&
-        (key ? ref.key === key : number(ref.key) || ref.key === 'latest'),
+        (key
+          ? ref.key === key
+          : number(ref.key) || (legacy && ref.key === 'latest')),
     );
     refs[field] = name + ':' + ref.key;
   }
@@ -100,7 +102,7 @@ function inspectSpec(spec, env, login, version, legacy, stage) {
   return refs;
 }
 
-function active(api, expected, check, stage, legacyImages) {
+function active(api, expected, check, stage, images, legacy = false) {
   stage('lectura del servicio de Cloud Run');
   const { status, spec } = api.service();
   stage('revisión activa, disponibilidad y tráfico exclusivo');
@@ -108,7 +110,7 @@ function active(api, expected, check, stage, legacyImages) {
   assert.ok(
     status.traffic.length === 1 &&
       status.traffic[0].percent === 100 &&
-      (name === expected || (legacyImages && name === expected + '-cors')) &&
+      (name === expected || (legacy && name === expected + '-cors')) &&
       status.latestReadyRevisionName === name &&
       status.latestCreatedRevisionName === name &&
       status.conditions.filter((c) => c.type === 'Ready' && c.status === 'True')
@@ -117,19 +119,19 @@ function active(api, expected, check, stage, legacyImages) {
   stage('lectura e identidad de la revisión de Cloud Run');
   const revision = api.revision(name);
   assert.ok(revision.metadata.name === name);
-  if (legacyImages) {
-    // The 0.2.2 deployment pinned the OCI index. Cloud Run may resolve its
+  if (images) {
+    // Cloud Run may resolve the pinned OCI index to its
     // Linux AMD64 manifest. Both identities come from the verified api.tar.
-    stage('imagen inmutable de la API 0.2.2');
+    stage('imagen inmutable de la API de origen');
     for (const container of [
       revision.spec.containers[0],
       spec.template.spec.containers[0],
     ])
-      assert.ok(legacyImages.includes(container.image));
+      assert.ok(images.includes(container.image));
     const resolved = revision.status?.imageDigest;
     if (resolved)
       assert.ok(
-        legacyImages.some(
+        images.some(
           (image) => image === resolved || image.split('@')[1] === resolved,
         ),
       );
@@ -240,18 +242,17 @@ async function credentials({
       previous.replaceAll('.', '-') +
       '-' +
       previousId.slice(0, 12).toLowerCase();
-    let images;
     if (legacy) {
       assert.ok(
         previousId === config.previousPackage.toUpperCase() &&
           version === '0.2.3',
       );
-      const { index, linuxAmd64 } = config.previousApiImage;
-      images = [index, linuxAmd64].map((value) => {
-        assert.match(value, /^sha256:[a-f0-9]{64}$/);
-        return target.registry + '@' + value;
-      });
     }
+    const { index, linuxAmd64 } = config.previousApiImage;
+    const images = [index, linuxAmd64].map((value) => {
+      assert.match(value, /^sha256:[a-f0-9]{64}$/);
+      return target.registry + '@' + value;
+    });
     return active(
       api,
       name,
@@ -259,6 +260,7 @@ async function credentials({
         inspectSpec(spec, env, old, env.DB_API_SECRET_VERSION, legacy, stage),
       stage,
       images,
+      legacy,
     );
   }
   const web = action === 'web';
@@ -348,7 +350,7 @@ async function credentials({
     return;
   }
   stage('recibo privado, paquete y configuración pendiente');
-  assert.ok(['resume', 'candidate', 'verify'].includes(action));
+  assert.ok(['resume', 'staged', 'candidate', 'verify'].includes(action));
   const saved = JSON.parse(fs.readFileSync(receipt, 'utf8'));
   assert.ok(saved.id === id && saved.login === login && number(saved.key));
   const complete = saved.final === digest(raw);
@@ -381,7 +383,28 @@ async function credentials({
       assert.ok(refs[field] === saved.refs[field]);
     return refs;
   };
-  if (action === 'candidate') return void check(api.revision(revision).spec);
+  if (action === 'staged' || action === 'candidate') {
+    const candidate = api.revision(revision);
+    assert.equal(candidate.metadata.name, revision);
+    const refs = check(candidate.spec);
+    if (action === 'candidate') return;
+    // With zero traffic the service can still advertise the serving revision
+    // as latestReady. Require direct proof from the named candidate instead.
+    stage('disponibilidad de la revisión sin tráfico');
+    const { status, spec } = api.service();
+    assert.equal(status.latestCreatedRevisionName, revision);
+    assert.ok(
+      [revision, saved.sourceRevision].includes(status.latestReadyRevisionName),
+    );
+    assert.equal(status.traffic.length, 1);
+    assert.equal(status.traffic[0].revisionName, saved.sourceRevision);
+    assert.equal(status.traffic[0].percent, 100);
+    const ready = candidate.status.conditions.filter((c) => c.type === 'Ready');
+    assert.equal(ready.length, 1);
+    assert.equal(ready[0].status, 'True');
+    assert.deepEqual(check(spec.template.spec), refs);
+    return;
+  }
   const { refs } = active(api, revision, check, stage);
   stage('inventario final de Secret Manager');
   const inventory = api.inventory();

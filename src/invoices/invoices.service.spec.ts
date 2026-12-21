@@ -208,7 +208,9 @@ describe('InvoicesService', () => {
     { status: InvoiceStatus.PENDING, sii_number: 42 },
   ])('does not delete protected invoices %j', async (fields) => {
     invoiceRepository.findOne.mockResolvedValue({ id, version: 1, ...fields });
-    await expect(service.remove(id, 1)).rejects.toThrow(BadRequestException);
+    await expect(service.remove(id, 1, 'operator')).rejects.toThrow(
+      BadRequestException,
+    );
     expect(invoiceRepository.delete).not.toHaveBeenCalled();
   });
 
@@ -220,7 +222,7 @@ describe('InvoicesService', () => {
       sii_number: null,
     });
     invoiceRepository.delete.mockResolvedValue({ affected: 1 });
-    await service.remove(id, 1);
+    await service.remove(id, 1, 'operator');
     expect(invoiceRepository.delete).toHaveBeenCalledWith({
       id,
       version: 1,

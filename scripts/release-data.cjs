@@ -20,9 +20,10 @@ const business = [
   'project_closure_adjustments',
 ];
 const technical = ['alert_preferences', 'change_revisions', 'alert_cycles'];
-const tables = [...business, ...technical];
+const original = [...business, ...technical];
+const tables = [...original, 'retired_documents'];
 const versions = [
-  { version: sourceVersion, migrations: previous, tables: business },
+  { version: sourceVersion, migrations: previous, tables: original },
   { version: targetVersion, migrations: current, tables },
 ];
 async function inspect(db, expected) {
@@ -44,11 +45,7 @@ function snapshotSQL(version, full = true) {
   const hash = (expr) =>
     'encode(sha256(convert_to(' + expr + ",'UTF8')),'hex')";
   const parts = [...schema.tables, 'migrations'].map((table) => {
-    const omit =
-      !full && ['clients', 'projects'].includes(table)
-        ? "-'requires_order'"
-        : '';
-    const row = hash('(to_jsonb(r)' + omit + ')::text');
+    const row = hash('to_jsonb(r)::text');
     const key =
       'convert_to(jsonb_build_array(' +
       (keys[table] ?? 'id') +
@@ -86,11 +83,9 @@ async function verify(db, before) {
   }
   assert.equal(before.version, sourceVersion);
   assert.deepEqual((await db.query(historicSQL))[0].snapshot, before.historic);
-  const [state] =
-    await db.query(`SELECT EXISTS(SELECT FROM clients WHERE requires_order IS DISTINCT FROM false)
- OR EXISTS(SELECT FROM projects WHERE requires_order IS NOT NULL)
- OR EXISTS(SELECT FROM alert_preferences) OR EXISTS(SELECT FROM change_revisions)
- OR EXISTS(SELECT FROM alert_cycles) AS used`);
+  const [state] = await db.query(
+    `SELECT EXISTS(SELECT FROM retired_documents) AS used`,
+  );
   assert.equal(
     state.used,
     false,

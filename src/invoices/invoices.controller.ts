@@ -1,3 +1,4 @@
+import { GetUser } from '../auth/decorators/get-user.decorator';
 import {
   Body,
   Controller,
@@ -75,9 +76,14 @@ export class InvoicesController {
   @ApiOperation({ summary: 'Delete an invoice' })
   @ApiQuery({ name: 'expected_version', type: Number })
   remove(
+    @GetUser('id') actor: string,
     @Param('id', ParseUUIDPipe) id: string,
     @Query('expected_version') version: unknown,
   ) {
-    return this.invoicesService.remove(id, parseExpectedVersion(version));
+    return this.invoicesService.remove(
+      id,
+      parseExpectedVersion(version),
+      actor,
+    );
   }
 }

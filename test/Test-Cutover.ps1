@@ -18,10 +18,10 @@ try {
     Start-Sleep -Milliseconds 500
   }
   if ($LASTEXITCODE) { throw 'PostgreSQL aislado no disponible.' }
-  # Only the three laboratory bootstrap accounts may connect without SCRAM.
+  # Only the two laboratory bootstrap accounts may connect without SCRAM.
   $auth = @'
 set -eu
-printf '%s\n' 'local all all trust' 'host all postgres,neondb_owner,erp_api 127.0.0.1/32 trust' 'host all all 127.0.0.1/32 scram-sha-256' > "$PGDATA/pg_hba.conf"
+printf '%s\n' 'local all all trust' 'host all postgres,neondb_owner 127.0.0.1/32 trust' 'host all all 127.0.0.1/32 scram-sha-256' > "$PGDATA/pg_hba.conf"
 pg_ctl -D "$PGDATA" reload
 '@
   $auth.Replace("`r",'') | docker exec -i -u postgres $id sh -c 'tr -d ''\015'' | sh -e'

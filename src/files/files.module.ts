@@ -1,3 +1,5 @@
+import { DocumentRecoveryController } from './document-recovery.controller';
+import { DocumentRecoveryService } from './document-recovery.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { DebtsModule } from '../debts/debts.module';
@@ -17,7 +19,7 @@ import { FilesService } from './files.service';
     DebtsModule,
     InvoicesModule,
   ],
-  controllers: [FilesController],
-  providers: [FilesService],
+  controllers: [FilesController, DocumentRecoveryController],
+  providers: [FilesService, DocumentRecoveryService],
 })
 export class FilesModule {}

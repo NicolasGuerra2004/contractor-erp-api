@@ -48,8 +48,20 @@ const order = (a, b) =>
     Buffer.from(JSON.stringify(a)),
     Buffer.from(JSON.stringify(b)),
   );
-async function inventory(db, storage) {
-  const refs = (await db.query(referencesSQL))
+async function documentReferences(db, includeRetired = true) {
+  if (!includeRetired) return db.query(referencesSQL);
+  const [schema] = await db.query(
+    "SELECT to_regclass('public.retired_documents') IS NOT NULL AS recovery",
+  );
+  return db.query(
+    schema?.recovery
+      ? referencesSQL +
+          ' UNION ALL SELECT folder,object_url FROM public.retired_documents WHERE restored_at IS NULL'
+      : referencesSQL,
+  );
+}
+async function inventory(db, storage, includeRetired = true) {
+  const refs = (await documentReferences(db, includeRetired))
     .map(({ folder, url }) => {
       const key = url.slice('/api/v1/files/'.length);
       safeKey(key);
@@ -315,7 +327,7 @@ async function archive(db, env, expected, fixture) {
   }
 }
 module.exports = {
-  referencesSQL,
+  documentReferences,
   privateRoot,
   inventory,
   capture,

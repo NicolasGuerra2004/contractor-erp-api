@@ -122,7 +122,15 @@ it('migrates empty and populated databases and reports every incompatible histor
       },
     ]);
     expect(await db.showMigrations()).toBe(false);
+    const last = async () =>
+      (
+        await db.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1')
+      )[0].name;
+    expect(await last()).toBe('RetiredDocuments1797400000000');
     await db.undoLastMigration();
+    expect(await last()).toBe('AlertPreferences1797390000000');
+    await db.undoLastMigration();
+    expect(await last()).toBe('InvoiceWorkflow1797380000000');
     await db.query(
       `INSERT INTO invoices(project_id,issue_date,due_date,net_amount,iva_amount,total_amount)
       VALUES ($1,'2025-01-01','2025-02-01',100,19,119)`,

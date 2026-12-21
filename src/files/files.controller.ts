@@ -1,6 +1,7 @@
-import { Body } from '@nestjs/common';
+import { GetUser } from '../auth/decorators/get-user.decorator';
 import { OrderDto } from '../projects/dto/order.dto';
 import {
+  Body,
   Controller,
   Get,
   Logger,
@@ -93,12 +94,13 @@ export class FilesController {
     }),
   )
   uploadDocument(
+    @GetUser('id') actor: string,
     @Param('folder', new ParseEnumPipe(FileFolder)) folder: FileFolder,
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,
     @Query('expected_version') version: unknown,
   ) {
-    return this.filesService.attachDocument(folder, id, file, version);
+    return this.filesService.attachDocument(folder, id, file, version, actor);
   }
 
   @Get(':folder/:fileName')

@@ -13,7 +13,7 @@ $body = $func.Body.GetScriptBlock()
 $service='mock'
 $project='mock'
 $region='mock'
-$revision='mock-v023'
+$revision='mock-v024'
 $minimumClient='0.2.3'
 if (!$deploy[0].Extent.Text.Contains('--update-env-vars=DB_USERNAME=$login,ERP_MIN_CLIENT_VERSION=$minimumClient')) { throw 'Missing deployment floor' }
 # Only evaluate the two read-only assertions with a local stub.
@@ -88,8 +88,12 @@ Write-Output 'OK activation denied without version enforcement and allowed after
 # Execute the actual deployment argument construction against a local function.
 $stage = $ast.Find({param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text.StartsWith("Invoke-Checkpoint 'Cloud Run sin trafico")},$true)
 $deployScript = $stage.CommandElements[-1].ScriptBlock.GetScriptBlock()
+function Invoke-WriterCheck($Mode) {
+  if ($Mode -ne 'staged') { throw 'Expected a staged revision check' }
+  $script:staged = $true
+}
 $writer = @{key='17'}
-$login = 'erp_api_v0_2_3'
+$login = 'erp_api_v0_2_4'
 $pinned = 'example.invalid/mock'
 $suffix = 'mock'
 function gcloud.cmd {
@@ -97,10 +101,12 @@ function gcloud.cmd {
   $global:LASTEXITCODE = 0
 }
 foreach ($previousApi in @('0.2.2','0.2.3')) {
+  $script:staged=$false
   & $deployScript
+  if (!$script:staged) { throw 'Skipped no-traffic validation' }
   if (($captured -ccontains '--remove-secrets=DB_USERNAME,ADMIN_PASSWORD') -ne ($previousApi -eq '0.2.2') -or
     $captured -cnotcontains '--update-secrets=DB_PASSWORD=erp-api-writer-password:17' -or
-    $captured -cnotcontains '--update-env-vars=DB_USERNAME=erp_api_v0_2_3,ERP_MIN_CLIENT_VERSION=0.2.3' -or
+    $captured -cnotcontains '--update-env-vars=DB_USERNAME=erp_api_v0_2_4,ERP_MIN_CLIENT_VERSION=0.2.3' -or
     $captured -ccontains '' -or $captured -ccontains 'latest') {
     throw 'Unsafe deployment arguments'
   }

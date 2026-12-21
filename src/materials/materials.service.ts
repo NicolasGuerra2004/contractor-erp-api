@@ -1,3 +1,5 @@
+import { retireDocument } from '../files/retire-document';
+import { FileFolder } from '../files/enums/file-folder.enum';
 import {
   BadRequestException,
   ConflictException,
@@ -232,16 +234,27 @@ export class MaterialsService {
     return this.findOne(id, documents);
   }
 
-  async remove(id: string, expectedVersion: number) {
+  async remove(id: string, expectedVersion: number, actor: string) {
     const document = await this.findOne(id);
     checkVersion(document.version, expectedVersion);
 
     try {
-      const result = await this.purchaseDocumentRepository.delete({
-        id,
-        version: expectedVersion,
-      });
-      checkVersionedWrite(result);
+      await this.purchaseDocumentRepository.manager.transaction(
+        async (manager) => {
+          const result = await manager.delete(PurchaseDocument, {
+            id,
+            version: expectedVersion,
+          });
+          checkVersionedWrite(result);
+          await retireDocument(
+            manager,
+            FileFolder.PURCHASES,
+            id,
+            document.receipt_path,
+            actor,
+          );
+        },
+      );
       return {
         message: `Purchase document "${document.document_number}" deleted successfully`,
       };

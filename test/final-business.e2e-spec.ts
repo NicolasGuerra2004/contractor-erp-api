@@ -1679,4 +1679,62 @@ describe('Final business rules (e2e)', () => {
     }).expect(409);
     expect((await get(path)).body.amount).toBe(4100);
   });
+
+  it('024 filters by civil commercial date independently of edits, invoices and payments', async () => {
+    const work = await create('projects', {
+      ...projectData(),
+      title: 'Historial024',
+      date: '2026-08-31',
+    });
+    const find = async (year: number, month: number, order = 'DESC') =>
+      (
+        await get(
+          `projects?search=Historial024&year=${year}&month=${month}&order=${order}`,
+        ).expect(200)
+      ).body;
+    const check = async (
+      date: string,
+      absentYear: number,
+      absentMonth: number,
+    ) => {
+      const [year, month] = date.split('-').map(Number);
+      for (const order of ['ASC', 'DESC']) {
+        expect(await find(year, month, order)).toMatchObject({
+          meta: { total: 1 },
+          data: [{ id: work.id, date }],
+        });
+      }
+      expect(await find(absentYear, absentMonth)).toMatchObject({
+        meta: { total: 0 },
+        data: [],
+      });
+    };
+    const update = async (changes: Record<string, string>) => {
+      const path = 'projects/' + work.id;
+      const current = (await get(path).expect(200)).body;
+      await patch(path, {
+        expected_version: current.version,
+        ...changes,
+      }).expect(200);
+    };
+    await check('2026-08-31', 2026, 12);
+    await update({ title: 'Historial024 revisado' });
+    await create('invoices', {
+      ...amounts,
+      project_id: work.id,
+      sii_number: 924081,
+      issue_date: '2026-10-01',
+      due_date: '2026-10-30',
+      status: 'PAID',
+      paid_at: '2026-11-04',
+    });
+    await check('2026-08-31', 2026, 10);
+    expect((await find(2026, 11)).meta.total).toBe(0);
+    await update({ date: '2026-09-01' });
+    await check('2026-09-01', 2026, 8);
+    await update({ date: '2025-12-31' });
+    await check('2025-12-31', 2026, 1);
+    await update({ date: '2026-01-01' });
+    await check('2026-01-01', 2025, 12);
+  });
 });

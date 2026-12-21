@@ -1,3 +1,4 @@
+import { GetUser } from '../auth/decorators/get-user.decorator';
 import {
   Body,
   Controller,
@@ -73,7 +74,7 @@ export class DebtsController {
 
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a debt' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.debtsService.remove(id);
+  remove(@GetUser('id') actor: string, @Param('id', ParseUUIDPipe) id: string) {
+    return this.debtsService.remove(id, actor);
   }
 }

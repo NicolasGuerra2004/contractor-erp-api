@@ -1,3 +1,5 @@
+import { retireDocument } from '../files/retire-document';
+import { FileFolder } from '../files/enums/file-folder.enum';
 import { checkVersion } from '../common/utils/version.util';
 import {
   ConflictException,
@@ -163,11 +165,25 @@ export class DebtsService {
     if (await query.getExists()) throw new ConflictException(duplicateMessage);
   }
 
-  async remove(id: string) {
+  async remove(id: string, actor: string) {
     const debt = await this.findOne(id);
 
     try {
-      await this.debtRepository.remove(debt);
+      await this.debtRepository.manager.transaction(async (manager) => {
+        const current = await manager.findOne(Debt, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!current) throw new NotFoundException('Debt not found');
+        await manager.remove(current);
+        await retireDocument(
+          manager,
+          FileFolder.DEBTS,
+          id,
+          current.receipt_path,
+          actor,
+        );
+      });
       return {
         message: `Debt "${debt.service_type}" (${debt.period}) deleted successfully`,
       };
