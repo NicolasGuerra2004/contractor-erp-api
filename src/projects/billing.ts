@@ -32,9 +32,10 @@ export function billingProgress(
     Invoice,
     'status' | 'sii_number' | 'total_amount' | 'pdf_path'
   >[],
+  agreedTotal?: number | null,
 ) {
   const issued = invoices.filter(isIssued);
-  const gross = grossWithVat(net);
+  const gross = agreedTotal ?? grossWithVat(net);
   const invoiced = issued.reduce((sum, i) => sum + i.total_amount, 0);
   const paid = issued.reduce(
     (sum, i) => sum + (i.status === InvoiceStatus.PAID ? i.total_amount : 0),

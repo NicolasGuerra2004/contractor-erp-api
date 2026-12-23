@@ -10,8 +10,13 @@ export async function inventory(
 ) {
   const storage =
     typeof root === 'string' ? new LocalDocumentStorage(root) : root;
+  const [schema] = await db.query(
+    "SELECT to_regclass('public.project_supports') IS NOT NULL AS supports, to_regclass('public.project_commercial_decisions') IS NOT NULL AS commercial",
+  );
   const rows: { folder: string; url: string; id: string }[] = await db.query(`
     SELECT 'projects' AS folder, pdf_path AS url, id FROM projects WHERE pdf_path IS NOT NULL
+    ${schema.commercial ? "UNION ALL SELECT 'projects', pdf_path, project_id FROM project_commercial_decisions WHERE pdf_path IS NOT NULL" : ''}
+    ${schema.supports ? "UNION ALL SELECT 'supports', pdf_path, id FROM project_supports" : ''}
     UNION ALL SELECT 'orders', pdf_path, id FROM project_orders
     UNION ALL SELECT 'invoices', pdf_path, id FROM invoices WHERE pdf_path IS NOT NULL
     UNION ALL SELECT 'purchases', receipt_path, id FROM purchase_documents WHERE receipt_path IS NOT NULL

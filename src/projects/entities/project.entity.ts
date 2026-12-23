@@ -99,6 +99,20 @@ export class Project {
   @Column('int', { default: 0 })
   total_net: number;
 
+  // The gross amount including VAT can exceed PostgreSQL int4.
+  @Column('bigint', {
+    nullable: true,
+    transformer: {
+      to: (amount: number | null) => amount,
+      from: (amount: string | null) =>
+        amount === null ? null : Number(amount),
+    },
+  })
+  agreed_total?: number | null;
+
+  @Column('text', { nullable: true })
+  commercial_action?: 'DISCOUNT' | 'COLLECT_LATER' | 'REVIEW' | null;
+
   @Column('text', { nullable: true })
   pdf_path?: string;
 

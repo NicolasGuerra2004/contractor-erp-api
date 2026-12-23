@@ -219,6 +219,21 @@ describe('ProjectsService', () => {
     await expect(service.create(dto)).rejects.toThrow(BadRequestException);
   });
 
+  it('does not reprice the budget during a paid closure', async () => {
+    readyToClose();
+    invoiceRows = [issuedPaidInvoice(952)];
+    await expect(
+      service.update('00000000-0000-4000-8000-000000000001', {
+        expected_version: 1,
+        work_completed_confirmation: true,
+        status: ProjectStatus.PAID,
+        total_net: 800,
+      }),
+    ).rejects.toMatchObject({ response: { code: 'CLOSURE_BUDGET_CHANGE' } });
+    expect(projects.update).not.toHaveBeenCalled();
+    expect(adjustments.save).not.toHaveBeenCalled();
+  });
+
   it('closes exact billing without creating an adjustment', async () => {
     readyToClose();
     invoiceRows = [issuedPaidInvoice(1190)];

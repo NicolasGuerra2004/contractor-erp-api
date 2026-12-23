@@ -5,6 +5,7 @@ const {
   writeFileSync,
   existsSync,
   mkdtempSync,
+  readFileSync,
   unlinkSync,
   rmdirSync,
 } = require('node:fs');
@@ -38,9 +39,11 @@ Object.assign(process.env, env, {
   DB_SSL: 'false',
 });
 // Seed the published schema first, then exercise the complete migration path.
+const candidate = require('../dist/config/typeorm.config').default;
+const { publishedMigrationFiles } = require('../dist/database/release-schema');
 const source = new DataSource({
-  ...require('../dist/config/typeorm.config').default.options,
-  migrations: [path.join(__dirname, '../dist/database/migrations/*.js')],
+  ...candidate.options,
+  migrations: publishedMigrationFiles,
 });
 const { AppModule } = require('../dist/app.module');
 const { configureApi } = require('../dist/config/api.config');
@@ -66,6 +69,7 @@ async function run() {
   const root = mkdtempSync(path.join(tmpdir(), 'erp-smoke-'));
   const invoiceDir = path.join(root, 'static', 'uploads', 'invoices');
   const file = path.join(invoiceDir, 'legacy-1.pdf');
+  const testFiles = [];
   const saveDir = path.join(old, 'qa.local', 'backups', suffix);
   if (process.env.ERP_RESTORE_TEST === '1')
     mkdirSync(saveDir, { recursive: true });
@@ -109,7 +113,7 @@ async function run() {
     } finally {
       await legacyDb.destroy();
     }
-    await inspect(source, '0.2.3');
+    await inspect(source, '0.2.4');
     const [legacy] = await source.query(`WITH c AS (
       INSERT INTO clients(name,rut) VALUES ('Historical','11111111-1') RETURNING id)
       INSERT INTO projects(client_id,sheet,date,title,status,total_cost,general_expenses,utilities,total_net)
@@ -156,7 +160,11 @@ async function run() {
     await source.query(
       'GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO ' + role,
     );
-    await privileges('0.2.3');
+    await source.query(
+      'GRANT SELECT, INSERT(folder,source_id,object_url,retired_by), UPDATE(restored_at,restored_by) ON retired_documents TO ' +
+        role,
+    );
+    await privileges('0.2.4');
     const before = await source.query(historicSQL);
     // Exercise the same maintenance gate with a disposable login on loopback.
     const { Client } = require('pg');
@@ -194,14 +202,14 @@ async function run() {
     );
 
     if (process.env.ERP_RESTORE_TEST === '1') {
-      await backup(source, process.env, '0.2.3', dump, env.ERP_TEST_CONTAINER);
+      await backup(source, process.env, '0.2.4', dump, env.ERP_TEST_CONTAINER);
     }
     mkdirSync(invoiceDir, { recursive: true });
     const bytes = Buffer.from('%PDF-1.7 synthetic historical fixture\n%%EOF');
     writeFileSync(file, bytes);
     assert.deepEqual(
       (await applyReleaseMigration(source)).map((m) => m.name),
-      ['RetiredDocuments1797400000000'],
+      ['CommercialDecisions1798000000000', 'OperationRecovery1798100000000'],
     );
     assert.deepEqual(await applyReleaseMigration(source), []);
     await assertBlocked();
@@ -220,29 +228,31 @@ async function run() {
     await source.query('ALTER ROLE ' + role + ' NOLOGIN PASSWORD NULL');
     const grantRecovery = () =>
       source.query(
-        'GRANT SELECT, INSERT(folder,source_id,object_url,retired_by), UPDATE(restored_at,restored_by) ON retired_documents TO ' +
+        'GRANT SELECT,INSERT ON project_commercial_decisions,creation_receipts TO ' +
+          role +
+          '; GRANT SELECT,INSERT,UPDATE(pdf_path,version,updated_at) ON project_supports TO ' +
           role,
       );
     await grantRecovery();
-    await privileges('0.2.4');
+    await privileges('0.2.5');
     assert.deepEqual(await source.query(historicSQL), before);
     if (process.env.ERP_RESTORE_TEST === '1') {
-      const saved = await checkedDump(dump, '0.2.3');
+      const saved = await checkedDump(dump, '0.2.4');
       await verify(source, saved);
       await backup(
         source,
         process.env,
-        '0.2.4',
+        '0.2.5',
         rescue,
         env.ERP_TEST_CONTAINER,
       );
       await rollback(source, dump, rescue);
       await assert.rejects(rollback(source, dump, rescue));
-      await inspect(source, '0.2.3');
+      await inspect(source, '0.2.4');
       assert.deepEqual(await source.query(historicSQL), before);
       await applyReleaseMigration(source);
       await grantRecovery();
-      await privileges('0.2.4');
+      await privileges('0.2.5');
       await verify(source, saved);
       // Exercise failed reversions only after the clean down/up round trip.
       await source.query("UPDATE project_orders SET number='Cambio'");
@@ -296,8 +306,14 @@ async function run() {
     const db = app.get(DataSource);
     assert.equal((await db.query('SELECT current_user'))[0].current_user, role);
     for (const sql of [
+      'DELETE FROM creation_receipts WHERE false',
+      'UPDATE creation_receipts SET record_id=record_id WHERE false',
+      'DELETE FROM project_supports WHERE false',
+      'UPDATE project_supports SET actor_id=actor_id WHERE false',
       'DELETE FROM project_orders WHERE false',
       'UPDATE project_orders SET number=number WHERE false',
+      'UPDATE project_commercial_decisions SET reason=reason WHERE false',
+      'DELETE FROM project_commercial_decisions WHERE false',
       'CREATE TABLE public.forbidden(id int)',
     ]) {
       await assert.rejects(db.query(sql), { code: '42501' });
@@ -310,6 +326,7 @@ async function run() {
         headers: {
           ...(!form && { 'Content-Type': 'application/json' }),
           ...(token && { authorization: 'Bearer ' + token }),
+          ...(path === 'projects' && { 'Idempotency-Key': 'smoke-project' }),
         },
         body: form ? data : JSON.stringify(data),
       });
@@ -373,6 +390,90 @@ async function run() {
       },
       token,
     );
+    const detail = await (
+      await fetch(base + 'projects/' + project.id, { headers })
+    ).json();
+    const adjusted = await send(
+      'projects/' + project.id + '/commercial-decisions',
+      {
+        expected_version: detail.version,
+        billing_revision: detail.billing_revision,
+        action: 'DISCOUNT',
+        reason: 'Precio base',
+        agreement_type: 'VERBAL',
+        confirmed: true,
+        final_total: 119,
+      },
+      token,
+    );
+    assert.equal(adjusted.progress.pending_invoice, 119);
+    assert.equal(adjusted.total_net, 120);
+    assert.equal(
+      (await db.query('SELECT count(*)::int AS n FROM creation_receipts'))[0].n,
+      1,
+    );
+    const review = await fetch(base + 'projects/review', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folio: '12' }),
+    });
+    assert.equal(review.status, 200);
+    assert.equal((await review.json()).project.id, project.id);
+    console.log(
+      'Commercial migration and append-only history under restricted role OK',
+    );
+    const { LocalDocumentStorage } = require('../dist/files/document-storage');
+    const storage = new LocalDocumentStorage();
+    storage.readVersion = (key) => storage.open(...key.split('/'));
+    for (const key of ['orders/legacy-order.pdf', 'debts/legacy.pdf']) {
+      await storage.put(...key.split('/'), bytes);
+      testFiles.push(key);
+    }
+    const supportForm = (text) => {
+      const data = new FormData();
+      data.append(
+        'file',
+        new Blob([text], { type: 'application/pdf' }),
+        'hes.pdf',
+      );
+      return data;
+    };
+    const originalHes = '%PDF-1.7 original\n%%EOF';
+    const correctedHes = '%PDF-1.7 updated\n%%EOF';
+    const hes = supportForm(originalHes);
+    hes.append('kind', 'HES');
+    hes.append('reference', '000012');
+    const added = await send(
+      'files/projects/' +
+        project.id +
+        '/supports?expected_version=' +
+        adjusted.version,
+      hes,
+      token,
+    );
+    testFiles.push('supports/' + path.basename(added.pdf_path));
+    const updated = await send(
+      'files/supports/' + added.id + '?expected_version=' + added.version,
+      supportForm(correctedHes),
+      token,
+    );
+    testFiles.push('supports/' + path.basename(updated.url));
+    assert.equal(updated.version, 2);
+    const archive = require('../scripts/document-archive.cjs');
+    const { refs } = await archive.inventory(db, storage);
+    for (const key of testFiles) assert.ok(refs.includes(key));
+    const archiveDir = path.join(saveDir, 'documents');
+    mkdirSync(archiveDir, { recursive: true });
+    const saved = await archive.capture(archiveDir, db, storage);
+    const restored = await archive.restore(archiveDir, saved.id);
+    for (const [i, text] of [originalHes, correctedHes].entries())
+      assert.equal(
+        readFileSync(path.join(restored, 'current', testFiles[2 + i]), 'utf8'),
+        text,
+      );
+    console.log(
+      'Restricted HES write, active and retired PDF inventory and byte-exact restore OK',
+    );
     const body = Buffer.alloc(10 * 1024 * 1024 - 1, 32);
     body.write('%PDF-1.7');
     body.write('%%EOF', body.length - 5);
@@ -415,6 +516,8 @@ async function run() {
     if (roleCreated) await admin.query('DROP ROLE ' + role);
     if (admin.isInitialized) await admin.destroy();
     const folder = path.join(root, 'static', 'uploads', 'orders');
+    for (const key of testFiles)
+      unlinkSync(path.join(root, 'static', 'uploads', key));
     for (const row of files) {
       const name = row.pdf_path.split('/').at(-1);
       if (/^[a-f0-9-]+\.pdf$/.test(name)) unlinkSync(path.join(folder, name));
@@ -423,6 +526,8 @@ async function run() {
     for (const dir of [
       invoiceDir,
       folder,
+      path.join(root, 'static', 'uploads', 'supports'),
+      path.join(root, 'static', 'uploads', 'debts'),
       path.join(root, 'static', 'uploads'),
       path.join(root, 'static'),
       root,

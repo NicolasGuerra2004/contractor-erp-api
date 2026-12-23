@@ -167,6 +167,7 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
   }, 30000);
 
   afterEach(() => {
+    failHead = false;
     failPut = false;
     isPublic = false;
     beforePut = undefined;
@@ -214,6 +215,39 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
       .attach('file', data, 'document.pdf');
   const get = (url: string) => api.get(url).set('Authorization', auth);
 
+  it('distinguishes unlinked, unavailable and missing objects during recovery', async () => {
+    const id = await project();
+    const {
+      body: { commercial_sheet: folio },
+    } = await get(prefix + 'projects/' + id).expect(200);
+    const inspect = async () =>
+      (
+        await api
+          .post(prefix + 'projects/review')
+          .set('Authorization', auth)
+          .send({ folio })
+          .expect(200)
+      ).body;
+    failPut = true;
+    await upload(id).expect(503);
+    expect((await inspect()).documents[0].state).toBe('NOT_ATTACHED');
+    failPut = false;
+    const saved = await upload(id).expect(201);
+    failHead = true;
+    const offline = await inspect();
+    expect(offline).toMatchObject({
+      state: 'STORAGE_UNAVAILABLE',
+      action: 'RETRY_READ',
+      documents: [{ state: 'UNAVAILABLE' }],
+    });
+    expect(JSON.stringify(offline)).not.toContain(saved.body.file_name);
+    failHead = false;
+    objects.delete('projects/' + saved.body.file_name);
+    expect((await inspect()).documents[0].state).toBe('MISSING');
+    await upload(id, 2).expect(201);
+    expect((await inspect()).state).toBe('COMPLETE');
+  });
+
   it('refuses a bucket granting public read access', async () => {
     isPublic = true;
     await expect(storage.onModuleInit()).rejects.toThrow('must be private');
@@ -233,10 +267,15 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
       .expect('Cache-Control', 'private, no-store')
       .expect('Content-Type', 'application/pdf');
     expect(download.body).toEqual(pdf);
-    const second = (await upload(id, 2).expect(201)).body;
+    const count = objects.size;
+    expect((await upload(id, 2).expect(201)).body).toEqual(first);
+    expect(objects.size).toBe(count);
+    const second = (
+      await upload(id, 2, Buffer.from('%PDF-1.7 different\n%%EOF')).expect(201)
+    ).body;
     expect(second.version).toBe(3);
     await get(first.url).expect(404);
-    expect(reads).toBe(start + 1);
+    expect(reads).toBe(start + 3);
     expect(objects.has(key)).toBe(true);
     const files = await inventory(db, storage);
     expect(files).toEqual(
@@ -267,7 +306,11 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
     const id = await project();
     const first = (await upload(id).expect(201)).body;
     failPut = true;
-    const failure = await upload(id, 2).expect(503);
+    const failure = await upload(
+      id,
+      2,
+      Buffer.from('%PDF-1.7 new\n%%EOF'),
+    ).expect(503);
     expect(failure.text).not.toContain('private diagnostic');
     const { body } = await get(prefix + 'projects/' + id).expect(200);
     expect(body).toMatchObject({ pdf_path: first.url, version: 2 });
@@ -504,7 +547,7 @@ describe('Private B2 documents with a local S3 endpoint (e2e)', () => {
     await post('invoices').send(base).expect(400);
     await post('invoices')
       .send({ ...base, sii_number: null })
-      .expect(201);
+      .expect(400);
     for (const number of ['ONE', 'TWO'])
       await post('files/orders/' + p.id)
         .field('number', number)

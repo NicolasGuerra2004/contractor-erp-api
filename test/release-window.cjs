@@ -8,6 +8,7 @@ const path = require('node:path');
 const { withCluster } = require('./disposable.cjs');
 const {
   previous,
+  publishedMigrationFiles,
   applyReleaseMigration,
 } = require('../dist/database/release-schema');
 const { initial, late, totals, storage } = require('./release-fixture.cjs');
@@ -78,7 +79,7 @@ async function exercise(env, scenario) {
       installExtensions: false,
       migrationsRun: false,
       synchronize: false,
-      migrations: [path.join(__dirname, '../dist/database/migrations/*.js')],
+      migrations: publishedMigrationFiles,
     });
   const docs = (db) => release.checkDocuments(db, env, storage);
   const backup = (db, e, v, f, _local, evidence) =>
@@ -127,13 +128,13 @@ async function exercise(env, scenario) {
         .map((m) => m.constructor),
     }).initialize();
     try {
-      await timed('original ten', () =>
+      await timed('original eleven', () =>
         legacy.runMigrations({ transaction: 'all' }),
       );
     } finally {
       await legacy.destroy();
     }
-    await release.inspect(db, '0.2.3');
+    await release.inspect(db, '0.2.4');
     await db.query(`CREATE ROLE ${old} LOGIN PASSWORD '${logins[old]}';
  GRANT erp_api TO ${old} WITH INHERIT TRUE, SET FALSE;
  GRANT SELECT,INSERT,UPDATE,DELETE ON users,projects,clients,debts,invoices,project_details,materials,purchase_documents TO erp_api;
@@ -244,7 +245,7 @@ async function exercise(env, scenario) {
         'DELETE FROM migrations WHERE id=3',
         'UPDATE migrations SET timestamp=1 WHERE id=8',
         "UPDATE migrations SET name='Other' WHERE id=1",
-        "INSERT INTO migrations(timestamp,name) VALUES (1797400000000,'RetiredDocuments1797400000000')",
+        "INSERT INTO migrations(timestamp,name) VALUES (1798000000000,'CommercialDecisions1798000000000')",
         'ALTER TABLE clients ADD COLUMN other text',
         'DROP INDEX idx_invoice_installment',
       ]) {
@@ -295,7 +296,7 @@ async function exercise(env, scenario) {
       );
       await permissions(true);
       await assert.rejects(
-        release.checkPrivileges(writer, '0.2.3', old),
+        release.checkPrivileges(writer, '0.2.4', old),
         /sequence permissions/,
       );
       await assert.rejects(origin(), /sequence permissions/);
@@ -334,18 +335,18 @@ async function exercise(env, scenario) {
    CREATE SCHEMA fault;
    CREATE FUNCTION fault.interrupt() RETURNS event_trigger LANGUAGE plpgsql AS $$
    BEGIN
-    IF to_regclass('public.retired_documents') IS NOT NULL
+    IF to_regclass('public.creation_receipts') IS NOT NULL
     THEN RAISE EXCEPTION 'migration interrupted'; END IF;
    END $$;
    CREATE EVENT TRIGGER interrupt ON ddl_command_end WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION fault.interrupt()`);
       await assert.rejects(migrate(), /migration interrupted/);
-      await release.inspect(db, '0.2.3');
+      await release.inspect(db, '0.2.4');
       await release.assertRetired(db, old);
       assert.deepEqual(await historic(), original);
       await root.query('DROP EVENT TRIGGER interrupt');
       const backupBytes = fs.readFileSync(file);
       await migrate();
-      await release.inspect(db, '0.2.4');
+      await release.inspect(db, '0.2.5');
       assert.deepEqual(fs.readFileSync(file), backupBytes);
       assert.deepEqual(await historic(), original);
       assert.deepEqual(await applyReleaseMigration(ds), []);
@@ -378,7 +379,7 @@ async function exercise(env, scenario) {
     });
     await release.assertRetired(db, old);
     const originalDump = fs.readFileSync(file);
-    const saved = await release.checkedDump(file, '0.2.3');
+    const saved = await release.checkedDump(file, '0.2.4');
     assert.deepEqual(saved.historic, original);
     assert.deepEqual(await historic(), original);
     assert.deepEqual(await db.query(totals), amounts);
@@ -405,13 +406,25 @@ async function exercise(env, scenario) {
     assert.deepEqual(await applyReleaseMigration(ds), []);
     assert.deepEqual(await db.query(totals), amounts);
     assert.deepEqual(fs.readFileSync(file), originalDump);
-    await assert.rejects(backup(db, env, '0.2.4', file));
+    await assert.rejects(backup(db, env, '0.2.5', file));
     await release.verifyLocked(db, env, file, io);
     await session('neon_service', async () => {
       await assert.rejects(activate(), /Unexpected writer/);
       await denied(candidate);
     });
     for (const [change, repair] of [
+      [
+        'GRANT UPDATE ON project_commercial_decisions TO erp_api',
+        'REVOKE UPDATE ON project_commercial_decisions FROM erp_api',
+      ],
+      [
+        'GRANT UPDATE(kind) ON project_supports TO erp_api',
+        'REVOKE UPDATE(kind) ON project_supports FROM erp_api',
+      ],
+      [
+        'GRANT DELETE ON creation_receipts TO erp_api',
+        'REVOKE DELETE ON creation_receipts FROM erp_api',
+      ],
       [
         'GRANT DELETE ON retired_documents TO erp_api',
         'REVOKE DELETE ON retired_documents FROM erp_api',
@@ -468,7 +481,7 @@ async function exercise(env, scenario) {
     await assert.rejects(migrate());
     await release.assertRetired(db, old);
     await release.assertExclusive(db, next);
-    await release.checkPrivileges(candidate, '0.2.4', next);
+    await release.checkPrivileges(candidate, '0.2.5', next);
     await assert.rejects(connect(old), { code: '28000' });
     await assert.rejects(
       candidate.query("SELECT nextval('migrations_id_seq')"),
@@ -488,23 +501,59 @@ async function exercise(env, scenario) {
       },
     };
     await release.checkDocuments(db, env, withRetired);
+    await candidate.query(`INSERT INTO project_commercial_decisions
+      (project_id,project_version,action,original_total,previous_total,final_total,invoiced_total,billing_revision,reason,agreement_type,confirmed,actor_id)
+      SELECT p.id,p.version+1,'DISCOUNT',1190000,1190000,1100000,952000,'test','Synthetic agreement','VERBAL',true,u.id
+      FROM projects p CROSS JOIN users u WHERE p.title='Base' LIMIT 1;
+      UPDATE projects SET agreed_total=1100000,commercial_action='DISCOUNT',version=version+1 WHERE title='Base';
+      INSERT INTO creation_receipts(actor_id,operation,key_hash,content_hash,record_id)
+      SELECT u.id,'projects',repeat('a',64),repeat('b',64),p.id FROM users u CROSS JOIN projects p LIMIT 1;
+      INSERT INTO project_supports(project_id,kind,pdf_path,actor_id)
+      SELECT p.id,'HES','/api/v1/files/supports/test.pdf',u.id FROM projects p CROSS JOIN users u LIMIT 1`);
     const rescue = path.join(folder, 'rescue.dump');
-    await backup(db, env, '0.2.4', rescue);
-    const after = await release.checkedDump(rescue, '0.2.4');
+    await backup(db, env, '0.2.5', rescue);
+    const after = await release.checkedDump(rescue, '0.2.5');
     assert.equal(after.snapshot.invoices[0], original.invoices[0] + 2);
     assert.equal(
       after.snapshot.alert_preferences[0],
       original.alert_preferences[0] + 2,
     );
     await assert.rejects(release.rollback(ds, file, rescue));
-    assert.equal(after.snapshot.retired_documents[0], 1);
-    await assert.rejects(ds.undoLastMigration(), /document recovery history/);
+    assert.equal(after.snapshot.retired_documents[0], 2);
+
+    for (const table of [
+      'project_commercial_decisions',
+      'creation_receipts',
+      'project_supports',
+    ])
+      assert.equal(after.snapshot[table][0], 1);
+    await assert.rejects(ds.undoLastMigration(), /Preserve recovery receipts/);
     const runner = ds.createQueryRunner();
     await runner.startTransaction();
     try {
-      await runner.query('DELETE FROM retired_documents');
       const { MigrationExecutor } = require('typeorm');
       const executor = new MigrationExecutor(ds, runner);
+      await runner.query(
+        'DELETE FROM project_supports; DELETE FROM creation_receipts',
+      );
+      await executor.undoLastMigration();
+      await runner.query('SAVEPOINT agreements');
+      await assert.rejects(
+        executor.undoLastMigration(),
+        /Preserve commercial decisions/,
+      );
+      await runner.query('ROLLBACK TO SAVEPOINT agreements');
+      await runner.query(
+        'DELETE FROM project_commercial_decisions; UPDATE projects SET agreed_total=NULL, commercial_action=NULL',
+      );
+      await executor.undoLastMigration();
+      await runner.query('SAVEPOINT history');
+      await assert.rejects(
+        executor.undoLastMigration(),
+        /document recovery history/,
+      );
+      await runner.query('ROLLBACK TO SAVEPOINT history');
+      await runner.query('DELETE FROM retired_documents');
       await executor.undoLastMigration();
       await runner.query('SAVEPOINT historical');
       await assert.rejects(
@@ -523,7 +572,7 @@ async function exercise(env, scenario) {
       await runner.release();
     }
     await release.verify(db, after);
-    await release.inspect(db, '0.2.4');
+    await release.inspect(db, '0.2.5');
     assert.deepEqual(fs.readFileSync(file), originalDump);
     console.log('Verified balances', JSON.stringify(amounts));
     console.log('Backups SHA256', saved.sha256, after.sha256);

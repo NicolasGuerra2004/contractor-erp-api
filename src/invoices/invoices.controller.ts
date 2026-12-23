@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -33,8 +34,12 @@ export class InvoicesController {
 
   @Post()
   @ApiOperation({ summary: 'Create an invoice' })
-  create(@Body() createInvoiceDto: CreateInvoiceDto) {
-    return this.invoicesService.create(createInvoiceDto);
+  create(
+    @Body() createInvoiceDto: CreateInvoiceDto,
+    @GetUser('id') actor: string,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.invoicesService.create(createInvoiceDto, { actor, key });
   }
 
   @Get()

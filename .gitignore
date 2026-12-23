@@ -126,8 +126,14 @@ Desktop.ini
 /test-results/
 /playwright-report/
 /audits/
+/audit/
 /auditorias/
 /AUDIT*.md
+/AVANCE-*-LOCAL.md
+/INFORME*.json
+/REPORT*.json
+/informe*.json
+/report*.json
 
 /PROGRESO-*.md
 /qa.local/
@@ -162,13 +168,23 @@ Desktop.ini
 # Disposable local tests and generated diagnostics
 /local-tests/
 /tmp/
+/test/local/
+/test/tmp/
+/test/results/
+/test/reports/
+/test/**/*.local.*
 *.local.test.*
 *.local.spec.*
 *.local.e2e-spec.*
+*.local.txt
 *.local.trace.zip
 *.local.har
 *.local.webm
 /junit.xml
+/junit-*.xml
+/jest-results*.json
+/test-results*.json
+/.jest-cache/
 /.cache/
 /playwright/.auth/
 *.local.png

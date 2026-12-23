@@ -2,6 +2,8 @@
 
 NestJS and TypeORM API for a Chilean contractor. PostgreSQL holds clients, folios, budgets, purchases, invoices, expenses and payment plans. The browser and Windows client use the same REST API under `/api/v1`.
 
+See the [web and Windows integration contract](docs/ajustes-comerciales.md) for local API changes, recovery, project documents, commercial decisions and migration prerequisites.
+
 ## Local development
 
 Use Node.js 24, npm 11 and PostgreSQL 16. The operator scripts expect Windows PowerShell 5.1 or later, Docker Desktop in Linux mode and sibling checkouts named `contractor-erp-api` and `contractor-erp-frontend`.

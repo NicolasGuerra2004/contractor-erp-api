@@ -12,6 +12,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApi } from '../src/config/api.config';
 import source from '../src/config/typeorm.config';
+import { legacyDraft } from './legacy-invoice';
 import { InitialSchema1797278184130 } from '../src/database/migrations/1797278184130-InitialSchema';
 import { AuditHardening1797280876087 } from '../src/database/migrations/1797280876087-AuditHardening';
 import { AddUserSessionVersion1797304599986 } from '../src/database/migrations/1797304599986-AddUserSessionVersion';
@@ -176,9 +177,10 @@ describe('Financial record versions (e2e)', () => {
       details: details('Original'),
     });
   const invoice = async () =>
-    create('invoices', {
+    legacyDraft(db, {
       project_id: await project(),
       issue_date: '2025-01-01',
+      due_date: '2025-01-31',
       ...amounts,
     });
   let nextSii = 1000;

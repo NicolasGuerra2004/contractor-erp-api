@@ -4,8 +4,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DataSource, MigrationExecutor, QueryRunner } from 'typeorm';
 
-export const sourceVersion = '0.2.3';
-export const targetVersion = '0.2.4';
+export const sourceVersion = '0.2.4';
+export const targetVersion = '0.2.5';
 export const previous = [
   'InitialSchema1797278184130',
   'AuditHardening1797280876087',
@@ -17,9 +17,22 @@ export const previous = [
   'ClosureAdjustmentsAndAdditionalProjects1797370000000',
   'InvoiceWorkflow1797380000000',
   'AlertPreferences1797390000000',
+  'RetiredDocuments1797400000000',
 ];
-export const pending = ['RetiredDocuments1797400000000'];
+export const pending = [
+  'CommercialDecisions1798000000000',
+  'OperationRecovery1798100000000',
+];
 export const current = [...previous, ...pending];
+
+// Historical rehearsals must use the exact published ledger before testing additions.
+export const publishedMigrationFiles = current.map((name) =>
+  join(
+    __dirname,
+    'migrations',
+    name.slice(-13) + '-' + name.slice(0, -13) + '.js',
+  ),
+);
 
 // Pin the compiler output used by the job and the host, including module-level constants.
 const compiled = {
@@ -45,6 +58,10 @@ const compiled = {
     '3bb42954eb0e45c389fc6397f03f925779ac17bdbdc4273aacc03916a6f0c3c9',
   '1797400000000-RetiredDocuments.js':
     'bddb8b89196a5fa148614409f211495853b8ea8cd8f10af41e92c2604f62bfd1',
+  '1798000000000-CommercialDecisions.js':
+    '48abd1c1617f3ae10ac07c9449d4efe6ff848bc75fd5a9fde33c6cfcdc1c388c',
+  '1798100000000-OperationRecovery.js':
+    'c950498787ee52d1fb74f7f7ba1f39950534c05deb654204cf202480f537b899',
 };
 export function checkReleaseFiles() {
   checkDirectory('migrations', compiled);
@@ -90,9 +107,9 @@ const catalog = `WITH relations AS (
 SELECT encode(sha256(convert_to(string_agg(item,chr(10) ORDER BY item COLLATE "C"),'UTF8')),'hex') AS fingerprint FROM definitions`;
 const fingerprints = {
   [sourceVersion]:
-    '8e78f1451a194dcd5b2532c6e31e31135ce5ab9300d1e0144747c26b157a64b9',
-  [targetVersion]:
     '8b56bcf47a906a679d828630e0b106a37572ca20bf413f4715e7d2d6d06ca714',
+  [targetVersion]:
+    '6915d15457a1fbf2b978ca68b1b902f31b911b55b8e7dd0cfb759ba82d595582',
 };
 export async function inspectSchema(db: Pick<QueryRunner, 'query'>) {
   const rows = (await db.query(
@@ -139,6 +156,17 @@ export async function applyReleaseMigration(
       return [];
     }
     if (origin !== sourceVersion) throw Error('Unexpected migration origin');
+    // nextval alone survives a rollback. Restart at the same next ID inside
+    // this transaction so a failed second migration also restores the sequence.
+    const [sequence] = (await runner.query(
+      'SELECT last_value::int AS last, is_called AS called FROM public.migrations_id_seq',
+    )) as { last: number; called: boolean }[];
+    const next = sequence.last + Number(sequence.called);
+    if (!Number.isSafeInteger(next) || next <= 0)
+      throw Error('Invalid migration sequence');
+    await runner.query(
+      'ALTER SEQUENCE public.migrations_id_seq RESTART WITH ' + next,
+    );
     const executor = new MigrationExecutor(db, runner);
     executor.transaction = 'all';
     const applied = await executor.executePendingMigrations();

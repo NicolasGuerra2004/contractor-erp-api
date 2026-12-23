@@ -73,7 +73,7 @@ export async function notifications(
       UNION ALL
       SELECT p.id,p.sheet,p.folio,NULL,NULL,NULL,'partial',NULL,NULL,p.balance,NULL
       FROM summary p WHERE p.status='COMPLETED' AND p.n>0 AND p.balance>0 ${ready}
-        AND NOT (p.settled AND p.documented AND p.balance<=${CLOSURE_TOLERANCE_CLP})
+        AND NOT (p.settled AND p.documented AND NOT p.deferred AND p.balance<=${CLOSURE_TOLERANCE_CLP})
       UNION ALL
       SELECT p.id,p.sheet,p.folio,d.id,NULL,plan.expected-$1::date,
         CASE WHEN plan.expected IS NULL THEN 'plan_undated'
@@ -90,7 +90,7 @@ export async function notifications(
         FROM invoices i WHERE i.project_id=p.id AND i.installment_number=plan.num AND i.status<>'CANCELLED'
       ) d ON true
       WHERE p.status IN ('PENDING','COMPLETED') AND d.billed < plan.amount ${ready}
-        AND p.balance>0 AND NOT (p.settled AND p.balance<=${CLOSURE_TOLERANCE_CLP})
+        AND p.balance>0 AND NOT (p.settled AND NOT p.deferred AND p.balance<=${CLOSURE_TOLERANCE_CLP})
         AND (plan.expected IS NULL OR plan.expected<=$1::date+7)
         AND NOT (p.status='COMPLETED' ${personal ? '' : 'AND p.n=0'}
           AND plan.expected IS NULL AND jsonb_array_length(p.payment_plan)=1)
@@ -136,10 +136,11 @@ export async function notifications(
         FROM invoices WHERE sii_number IS NOT NULL AND status <> 'CANCELLED'
       ), summary AS (
         SELECT p.id,p.sheet,p.status,p.payment_plan,p.requires_order,
+          p.commercial_action, coalesce(p.commercial_action IN ('COLLECT_LATER','REVIEW'),false) AS deferred,
           concat(p.sheet, CASE WHEN p.additional_number=0 THEN '' ELSE '-'||p.additional_number END) AS folio,
           count(i.id) AS n, coalesce(bool_and(i.status='PAID'),false) AS settled,
           bool_and(i.has_pdf) AS documented,
-          round(p.total_net*1.19)::bigint - coalesce(sum(i.total_amount),0) AS balance
+          coalesce(p.agreed_total,round(p.total_net*1.19)::bigint) - coalesce(sum(i.total_amount),0) AS balance
         FROM projects p LEFT JOIN issued i ON i.project_id=p.id GROUP BY p.id
       ) ${monthly} ${personal ? ', alerts AS (' : ''}
       SELECT p.id,p.sheet,p.folio AS commercial_sheet,i.id AS invoice_id,i.sii_number,i.due_date-$1::date AS days,
@@ -154,13 +155,14 @@ export async function notifications(
         ${accounts ? ',NULL::jsonb' : ''}
         ${detailed ? ',NULL,p.balance,NULL' : ''}
       FROM summary p WHERE p.status='COMPLETED' AND
-        ((p.n=0 ${ready}) OR (p.settled ${
-          personal
-            ? `AND (p.requires_order IS NOT TRUE OR NOT EXISTS (
+        ((p.n=0 ${ready}) OR (p.settled AND p.commercial_action IS DISTINCT FROM 'REVIEW'
+          AND NOT (p.deferred AND p.balance>0) ${
+            personal
+              ? `AND (p.requires_order IS NOT TRUE OR NOT EXISTS (
           SELECT 1 FROM issued t WHERE t.project_id=p.id AND NOT EXISTS (
             SELECT 1 FROM project_orders o WHERE o.project_id=p.id AND o.number=t.purchase_order_number)))`
-            : ''
-        } AND abs(p.balance)<=${CLOSURE_TOLERANCE_CLP} AND (NOT $2 OR p.documented)))
+              : ''
+          } AND abs(p.balance)<=${CLOSURE_TOLERANCE_CLP} AND (NOT $2 OR p.documented)))
       ${detailedAlerts}
       ${accountAlerts}
       ${personal ? personalized : ''}

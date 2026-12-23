@@ -1,4 +1,5 @@
 import { GetUser } from '../auth/decorators/get-user.decorator';
+import { ProjectSupportDto } from './project-support.dto';
 import { OrderDto } from '../projects/dto/order.dto';
 import {
   Body,
@@ -38,6 +39,35 @@ import { fileFilter } from './helpers/file-filter.helper';
 export class FilesController {
   constructor(private readonly filesService: FilesService) {}
 
+  @Get('projects/:id/supports')
+  supports(@Param('id', ParseUUIDPipe) id: string) {
+    return this.filesService.supports(id);
+  }
+
+  @Post('projects/:id/supports')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      fileFilter,
+      limits: {
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+        fields: 3,
+        fieldSize: 512,
+      },
+      storage: memoryStorage(),
+    }),
+  )
+  addSupport(
+    @GetUser('id') actor: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('expected_version') version: unknown,
+    @Body() data: ProjectSupportDto,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.filesService.addSupport(id, version, data, file, actor);
+  }
+
   @Post('orders/:id')
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(
@@ -66,7 +96,7 @@ export class FilesController {
     name: 'expected_version',
     required: false,
     type: Number,
-    description: 'Required for projects, invoices and purchases',
+    description: 'Required for projects, invoices, supports and purchases',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({

@@ -1,3 +1,8 @@
+import {
+  type CreationContext,
+  createOnce,
+  duplicate,
+} from '../common/utils/creation';
 import { retireDocument } from '../files/retire-document';
 import { FileFolder } from '../files/enums/file-folder.enum';
 import { checkInvoicePolicy } from './invoice-policy';
@@ -51,7 +56,7 @@ export class InvoicesService {
     private readonly projectsService: ProjectsService,
   ) {}
 
-  async create(createInvoiceDto: CreateInvoiceDto) {
+  async create(createInvoiceDto: CreateInvoiceDto, ctx?: CreationContext) {
     const {
       project_id,
       installment_number = 1,
@@ -65,78 +70,122 @@ export class InvoicesService {
       ...invoiceData
     } = createInvoiceDto;
 
-    this.validateAmounts(
-      invoiceData.net_amount,
-      invoiceData.iva_amount,
-      invoiceData.total_amount,
-    );
-    this.validateCreditNoteRules(
-      status,
-      credit_note_number,
-      credit_note_date,
-      invoiceData.credit_note_reason,
-    );
-
-    this.validateDraft(invoiceData.sii_number, status, paid_at);
     const resolvedDueDate =
       due_date ??
       toDateOnlyString(new Date(Date.parse(issue_date) + 30 * 86400000));
-    this.validateDates(issue_date, resolvedDueDate, credit_note_date);
+    const prepare = () => {
+      this.validateAmounts(
+        invoiceData.net_amount,
+        invoiceData.iva_amount,
+        invoiceData.total_amount,
+      );
+      this.validateCreditNoteRules(
+        status,
+        credit_note_number,
+        credit_note_date,
+        invoiceData.credit_note_reason,
+      );
+
+      this.validateDraft(invoiceData.sii_number, status, paid_at);
+      this.validateDates(issue_date, resolvedDueDate, credit_note_date);
+      if (invoiceData.purchase_order_number != null)
+        invoiceData.purchase_order_number =
+          invoiceData.purchase_order_number.trim() || undefined;
+      return {
+        ...invoiceData,
+        project_id: project_id.toLowerCase(),
+        issue_date,
+        paid_at,
+        credit_note_number,
+        credit_note_date,
+        excess_confirmation,
+        status,
+        installment_number,
+        due_date: resolvedDueDate,
+      };
+    };
 
     try {
       return await this.invoiceRepository.manager.transaction(
         async (manager) => {
           const invoices = manager.getRepository(Invoice);
-          const project = await this.lockOpenProject(project_id, manager);
-
-          if (
-            project.payment_modality === PaymentModality.SINGLE_PAYMENT &&
-            installment_number > 1
-          ) {
-            throw new BadRequestException(
-              'Projects with SINGLE_PAYMENT modality only allow installment_number = 1',
-            );
-          }
-
-          if (
-            project.payment_modality === PaymentModality.DOWN_PAYMENT &&
-            installment_number > 2
-          )
-            throw new BadRequestException(
-              'DOWN_PAYMENT only allows advance and balance',
-            );
-          if (invoiceData.purchase_order_number != null)
-            invoiceData.purchase_order_number =
-              invoiceData.purchase_order_number.trim() || undefined;
-          await checkInvoicePolicy(
+          return createOnce<Invoice>(
             manager,
-            project,
-            { ...invoiceData, status },
-            excess_confirmation,
+            ctx,
+            'invoices',
+            prepare,
+            (id) =>
+              invoices.findOne({
+                where: { id },
+                relations: { project: { client: true } },
+              }),
+            async () => {
+              const project = await this.lockOpenProject(project_id, manager);
+              if (ctx && invoiceData.sii_number) {
+                const existing = await invoices.findOneBy({
+                  sii_number: invoiceData.sii_number,
+                });
+                if (existing) throw duplicate('Duplicate SII number', existing);
+              }
+
+              if (
+                project.payment_modality === PaymentModality.SINGLE_PAYMENT &&
+                installment_number > 1
+              ) {
+                throw new BadRequestException(
+                  'Projects with SINGLE_PAYMENT modality only allow installment_number = 1',
+                );
+              }
+
+              if (
+                project.payment_modality === PaymentModality.DOWN_PAYMENT &&
+                installment_number > 2
+              )
+                throw new BadRequestException(
+                  'DOWN_PAYMENT only allows advance and balance',
+                );
+              await checkInvoicePolicy(
+                manager,
+                project,
+                { ...invoiceData, status },
+                excess_confirmation,
+              );
+
+              const resolvedPaidAt =
+                status === InvoiceStatus.PAID
+                  ? (paid_at ?? getChileTodayString())
+                  : undefined;
+
+              const invoice = invoices.create({
+                ...invoiceData,
+                installment_number,
+                status,
+                issue_date,
+                due_date: resolvedDueDate,
+                paid_at: resolvedPaidAt,
+                credit_note_number,
+                credit_note_date,
+                project,
+              });
+
+              await invoices.save(invoice);
+              return invoice;
+            },
           );
-
-          const resolvedPaidAt =
-            status === InvoiceStatus.PAID
-              ? (paid_at ?? getChileTodayString())
-              : undefined;
-
-          const invoice = invoices.create({
-            ...invoiceData,
-            installment_number,
-            status,
-            issue_date,
-            due_date: resolvedDueDate,
-            paid_at: resolvedPaidAt,
-            credit_note_number,
-            credit_note_date,
-            project,
-          });
-
-          await invoices.save(invoice);
-          return invoice;
         },
       );
     } catch (error) {
+      if (
+        ctx &&
+        invoiceData.sii_number &&
+        error instanceof QueryFailedError &&
+        error.driverError.code === '23505'
+      ) {
+        const existing = await this.invoiceRepository.findOneBy({
+          sii_number: invoiceData.sii_number,
+        });
+        if (existing) throw duplicate('Duplicate SII number', existing);
+      }
       this.handleDBExceptions(error);
     }
   }

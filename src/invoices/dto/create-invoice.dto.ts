@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import { IsCivilDate } from '../../common/decorators/is-civil-date.decorator';
 import {
+  IsDefined,
   IsEnum,
   IsObject,
   ValidateNested,
@@ -34,11 +35,11 @@ export class CreateInvoiceDto {
   @IsUUID()
   project_id: string;
 
-  @IsOptional()
+  @IsDefined({ message: 'Ingresa el número SII de la factura.' })
   @IsInt()
   @IsPositive()
   @Max(2147483647)
-  sii_number?: number;
+  sii_number: number;
 
   @IsOptional()
   @IsString()

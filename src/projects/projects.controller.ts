@@ -1,17 +1,24 @@
 import { GetUser } from '../auth/decorators/get-user.decorator';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { CommercialService } from './commercial.service';
+import { CommercialDecisionDto } from './dto/commercial-decision.dto';
 import {
   Body,
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiConsumes,
   ApiOperation,
   ApiQuery,
   ApiTags,
@@ -29,12 +36,45 @@ import { ProjectsService } from './projects.service';
 @ApiTags('Projects')
 @ApiBearerAuth()
 export class ProjectsController {
-  constructor(private readonly projectsService: ProjectsService) {}
+  constructor(
+    private readonly projectsService: ProjectsService,
+    private readonly commercial: CommercialService,
+  ) {}
+
+  @Get(':id/commercial-decisions')
+  commercialHistory(@Param('id', ParseUUIDPipe) id: string) {
+    return this.commercial.history(id);
+  }
+
+  @Post(':id/commercial-decisions')
+  @ApiConsumes('application/json', 'multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: 10 * 1024 * 1024,
+        files: 1,
+        fields: 7,
+        fieldSize: 4096,
+      },
+    }),
+  )
+  decide(
+    @GetUser('id') actor: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CommercialDecisionDto,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.commercial.decide(id, dto, actor, file);
+  }
 
   @Post()
   @ApiOperation({ summary: 'Create a project' })
-  create(@Body() createProjectDto: CreateProjectDto) {
-    return this.projectsService.create(createProjectDto);
+  create(
+    @Body() createProjectDto: CreateProjectDto,
+    @GetUser('id') actor: string,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.projectsService.create(createProjectDto, { actor, key });
   }
 
   @Get()
