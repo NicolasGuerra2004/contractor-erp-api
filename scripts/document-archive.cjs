@@ -5,7 +5,14 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
-const folders = ['projects', 'invoices', 'purchases', 'debts', 'orders'];
+const folders = [
+  'projects',
+  'invoices',
+  'purchases',
+  'debts',
+  'orders',
+  'supports',
+];
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hex = /^[a-f0-9]{64}$/;
 const referencesSQL = `SELECT 'projects' folder,pdf_path url FROM projects WHERE pdf_path IS NOT NULL
@@ -35,7 +42,10 @@ function privateRoot(synthetic) {
   return root;
 }
 function safeKey(key) {
-  assert.match(key, /^(projects|orders|invoices|purchases|debts)\/[\w.-]+$/);
+  assert.match(
+    key,
+    /^(projects|orders|invoices|purchases|debts|supports)\/[\w.-]+$/,
+  );
   const name = key.split('/')[1];
   assert.ok(
     !name.endsWith('.') &&
@@ -49,16 +59,20 @@ const order = (a, b) =>
     Buffer.from(JSON.stringify(b)),
   );
 async function documentReferences(db, includeRetired = true) {
-  if (!includeRetired) return db.query(referencesSQL);
   const [schema] = await db.query(
-    "SELECT to_regclass('public.retired_documents') IS NOT NULL AS recovery",
+    `SELECT to_regclass('public.retired_documents') IS NOT NULL AS recovery,
+      to_regclass('public.project_supports') IS NOT NULL AS supports, to_regclass('public.project_commercial_decisions') IS NOT NULL AS commercial`,
   );
-  return db.query(
-    schema?.recovery
-      ? referencesSQL +
-          ' UNION ALL SELECT folder,object_url FROM public.retired_documents WHERE restored_at IS NULL'
-      : referencesSQL,
-  );
+  let sql = referencesSQL;
+  if (schema?.supports)
+    sql += " UNION ALL SELECT 'supports',pdf_path FROM project_supports";
+  if (schema?.commercial)
+    sql +=
+      " UNION ALL SELECT 'projects',pdf_path FROM project_commercial_decisions WHERE pdf_path IS NOT NULL";
+  if (includeRetired && schema?.recovery)
+    sql +=
+      ' UNION ALL SELECT folder,object_url FROM public.retired_documents WHERE restored_at IS NULL';
+  return db.query(sql);
 }
 async function inventory(db, storage, includeRetired = true) {
   const refs = (await documentReferences(db, includeRetired))

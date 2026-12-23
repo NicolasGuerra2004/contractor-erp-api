@@ -1,15 +1,15 @@
 {
-  "previousVersion": "0.2.3",
-  "targetVersion": "0.2.4",
-  "minimumClientVersion": "0.2.3",
-  "previousPackage": "b6d9014a5bc415fba34a9b47420418650fa0f4209f234298a319bae93fe92da4",
+  "previousVersion": "0.2.4",
+  "targetVersion": "0.2.5",
+  "minimumClientVersion": "0.2.5",
+  "previousPackage": "7b32b3f47e452a5431f42b387447e014b2a25fdd40e9a8b16333f1e5e315591d",
   "previousApiImage": {
-    "index": "sha256:463f98511a7371b8d56e8ec7eb299182cc261e33aa8e7ec8e964b9a56834cf2b",
-    "linuxAmd64": "sha256:ba8177b0fb15c24c08c65c1255339411c1521e24e00958d981f1dafcbe3f9bcf"
+    "index": "sha256:bfde78c139f2dca68613e3a2ffd69d0ceccf65fc4a5bb5bcfbc2b456597fe660",
+    "linuxAmd64": "sha256:f3baa6451b38460a1134b145300df29ba009f5507e072ea12872d8e64bb3765f"
   },
   "previousInstaller": {
-    "filename": "contractor-erp-0.2.3-x64.exe",
-    "sha256": "52db680c86eeef5fac19ee6200e5f673209a08d948c4937b5889735bbc1c9d33"
+    "filename": "contractor-erp-0.2.4-x64.exe",
+    "sha256": "80eeddc21822fdcbf3e66157ff60368bd4bc04d7da3c36ca895b6ff071622d7b"
   },
   "intermediateInstaller": {
     "filename": "contractor-erp-0.2.1-x64.exe",
@@ -23,6 +23,10 @@
     {
       "filename": "contractor-erp-0.2.2-x64.exe",
       "sha256": "c618a053a72cfd2854999dc3142685f819313191f68835a0c345686e53ddb665"
+    },
+    {
+      "filename": "contractor-erp-0.2.3-x64.exe",
+      "sha256": "52db680c86eeef5fac19ee6200e5f673209a08d948c4937b5889735bbc1c9d33"
     }
   ]
 }

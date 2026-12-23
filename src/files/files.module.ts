@@ -1,3 +1,5 @@
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ProjectSupport } from './project-support.entity';
 import { DocumentRecoveryController } from './document-recovery.controller';
 import { DocumentRecoveryService } from './document-recovery.service';
 import { Module } from '@nestjs/common';
@@ -12,6 +14,7 @@ import { FilesService } from './files.service';
 
 @Module({
   imports: [
+    TypeOrmModule.forFeature([ProjectSupport]),
     AuthModule,
     StorageModule,
     ProjectsModule,

@@ -58,6 +58,7 @@ async function bootstrap() {
   }
   app.enableCors({
     origin: allowedOrigins,
+    exposedHeaders: ['X-Request-Id'],
     credentials: true,
   });
 

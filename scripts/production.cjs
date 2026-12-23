@@ -11,6 +11,7 @@ const { parse } = require('dotenv');
 const {
   sourceVersion,
   targetVersion,
+  pending,
   checkReleaseFiles,
   applyReleaseMigration,
 } = require('../dist/database/release-schema');
@@ -280,7 +281,7 @@ async function rollback(source, file, rescue) {
     await verify(runner, before);
     assert.deepEqual((await runner.query(dumpSQL))[0].snapshot, after.snapshot);
     const executor = new MigrationExecutor(source, runner);
-    await executor.undoLastMigration();
+    for (let i = pending.length; i > 0; i--) await executor.undoLastMigration();
     await inspect(runner, sourceVersion);
     assert.deepEqual(
       (await runner.query(historicSQL))[0].snapshot,

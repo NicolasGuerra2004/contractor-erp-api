@@ -7,6 +7,24 @@ import { ExcessConfirmation } from './dto/create-invoice.dto';
 import { Invoice } from './entities/invoice.entity';
 import { InvoiceStatus } from './enums/invoices-status.enum';
 
+export function issueOrderProblem(
+  required: boolean | null,
+  issued: boolean,
+  number: string | undefined,
+  registered: boolean,
+) {
+  if (number && !registered)
+    return {
+      code: 'INVALID_ORDER',
+      message: 'Selecciona una OC registrada en este folio.',
+    };
+  if (!number && issued && required)
+    return {
+      code: 'ORDER_REQUIRED',
+      message: 'Registra y selecciona la OC del folio antes de emitir.',
+    };
+}
+
 // Call only after locking the destination project. Every writer uses that same lock.
 export async function checkInvoicePolicy(
   manager: EntityManager,
@@ -27,21 +45,18 @@ export async function checkInvoicePolicy(
   const number = next.purchase_order_number;
   // Keep historical free-text references until the link changes or the draft is issued.
   if (newIssue || number !== original?.purchase_order_number) {
-    if (
-      number &&
-      !(await manager
+    const registered =
+      !!number &&
+      (await manager
         .getRepository(ProjectOrder)
-        .existsBy({ project: { id: project.id }, number }))
-    )
-      throw new BadRequestException({
-        code: 'INVALID_ORDER',
-        message: 'Selecciona una OC registrada en este folio.',
-      });
-    if (!number && issued && project.requires_order)
-      throw new BadRequestException({
-        code: 'ORDER_REQUIRED',
-        message: 'Registra y selecciona la OC del folio antes de emitir.',
-      });
+        .existsBy({ project: { id: project.id }, number }));
+    const problem = issueOrderProblem(
+      project.requires_order,
+      issued,
+      number,
+      registered,
+    );
+    if (problem) throw new BadRequestException(problem);
   }
   if (!issued || (!newIssue && original?.total_amount === next.total_amount))
     return;
@@ -52,7 +67,7 @@ export async function checkInvoicePolicy(
       sii_number: Not(IsNull()),
       ...(original && { id: Not(original.id) }),
     })) ?? 0;
-  const budget = grossWithVat(project.total_net);
+  const budget = project.agreed_total ?? grossWithVat(project.total_net);
   const total = previous + next.total_amount;
   if (
     total > budget &&
@@ -63,7 +78,10 @@ export async function checkInvoicePolicy(
   ) {
     throw new ConflictException({
       code: 'BILLING_EXCESS',
-      message: 'El total facturado supera el presupuesto con IVA.',
+      message:
+        project.agreed_total == null
+          ? 'El total facturado supera el presupuesto con IVA.'
+          : 'El total facturado supera el precio final acordado con IVA.',
       calculation: { project_id: project.id, budget, previous, total },
     });
   }

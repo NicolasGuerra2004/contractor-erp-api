@@ -12,6 +12,7 @@ import { fileExtensions } from './helpers/file-namer.helper';
 import { retireDocument } from './retire-document';
 
 const sources = {
+  supports: ['project_supports', 'pdf_path'],
   projects: ['projects', 'pdf_path'],
   invoices: ['invoices', 'pdf_path'],
   purchases: ['purchase_documents', 'receipt_path'],
@@ -34,16 +35,18 @@ type Entry = {
 // Debts do not have a commercial version, so also compare the row revision.
 const details = `
 SELECT r.id,r.folder,r.source_id,r.object_url,r.retired_at,r.retired_by,
-  coalesce(p.pdf_path,i.pdf_path,b.receipt_path,d.receipt_path) AS current_url,
+  coalesce(p.pdf_path,i.pdf_path,b.receipt_path,d.receipt_path,s.pdf_path) AS current_url,
   coalesce(nullif(concat_ws('-',p.sheet,nullif(p.additional_number,0)),''),
     coalesce(i.sii_number::text,CASE WHEN i.id IS NOT NULL THEN 'Borrador' END),
-    b.document_number, d.service_type::text || ' ' || d.period) AS label,
+    coalesce(s.reference,s.kind),b.document_number, d.service_type::text || ' ' || d.period) AS label,
   coalesce(p.status IN ('PENDING','COMPLETED'),
     CASE WHEN i.id IS NOT NULL THEN i.status='PENDING' AND owner.status IN ('PENDING','COMPLETED') END,
-    CASE WHEN b.id IS NOT NULL THEN true END, NOT d.is_paid, false) AS allowed,
-  encode(sha256(convert_to(jsonb_build_array(r.id,p.xmin,i.xmin,owner.xmin,b.xmin,d.xmin,
+    CASE WHEN s.id IS NOT NULL THEN sp.status IN ('PENDING','COMPLETED') END, CASE WHEN b.id IS NOT NULL THEN true END, NOT d.is_paid, false) AS allowed,
+  encode(sha256(convert_to(jsonb_build_array(r.id,s.xmin,sp.xmin,p.xmin,i.xmin,owner.xmin,b.xmin,d.xmin,
     p.version,i.version,b.version,p.pdf_path,i.pdf_path,b.receipt_path,d.receipt_path)::text,'UTF8')),'hex') AS revision
 FROM retired_documents r
+LEFT JOIN project_supports s ON r.folder='supports' AND s.id=r.source_id
+LEFT JOIN projects sp ON sp.id=s.project_id
 LEFT JOIN projects p ON r.folder='projects' AND p.id=r.source_id
 LEFT JOIN invoices i ON r.folder='invoices' AND i.id=r.source_id
 LEFT JOIN projects owner ON owner.id=i.project_id
@@ -117,6 +120,11 @@ export class DocumentRecoveryService {
         'SELECT id FROM retired_documents WHERE id=$1 FOR UPDATE',
         [id],
       );
+      if (folder === 'supports')
+        await manager.query(
+          'SELECT id FROM projects WHERE id=(SELECT project_id FROM project_supports WHERE id=$1) FOR UPDATE',
+          [source],
+        );
       if (folder === 'invoices')
         await manager.query(
           'SELECT id FROM projects WHERE id=(SELECT project_id FROM invoices WHERE id=$1) FOR UPDATE',

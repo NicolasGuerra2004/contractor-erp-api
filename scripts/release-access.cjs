@@ -5,6 +5,9 @@ const {
   sourceVersion,
 } = require('../dist/database/release-schema');
 const allowed = {
+  project_commercial_decisions: ['SELECT', 'INSERT'],
+  creation_receipts: ['SELECT', 'INSERT'],
+  project_supports: ['SELECT', 'INSERT'],
   retired_documents: ['SELECT'],
   project_orders: ['SELECT', 'INSERT'],
   project_closure_adjustments: ['SELECT', 'INSERT', 'UPDATE'],
@@ -91,19 +94,24 @@ async function checkRole(db, version, role, asOwner, repair) {
     ];
     const label = r.name + ' ' + r.op;
     assert.ok(!r.delegable && !r.column_grant, label + ' delegation');
-    if (r.name === 'retired_documents' && ['INSERT', 'UPDATE'].includes(r.op)) {
+    if (
+      (r.name === 'retired_documents' && ['INSERT', 'UPDATE'].includes(r.op)) ||
+      (r.name === 'project_supports' && r.op === 'UPDATE')
+    ) {
       assert.ok(!r.granted && r.partial, label + ' requires column grants');
       const columns = await db.query(
         `SELECT attname FROM pg_attribute
-          WHERE attrelid='public.retired_documents'::regclass AND attnum>0 AND NOT attisdropped
+          WHERE attrelid=$3::regclass AND attnum>0 AND NOT attisdropped
             AND has_column_privilege($1::name,attrelid,attnum,$2) ORDER BY attname`,
-        [role, r.op],
+        [role, r.op, 'public.' + r.name],
       );
       assert.deepEqual(
         columns.map((c) => c.attname),
-        r.op === 'UPDATE'
-          ? ['restored_at', 'restored_by']
-          : ['folder', 'object_url', 'retired_by', 'source_id'],
+        r.name === 'project_supports'
+          ? ['pdf_path', 'updated_at', 'version']
+          : r.op === 'UPDATE'
+            ? ['restored_at', 'restored_by']
+            : ['folder', 'object_url', 'retired_by', 'source_id'],
       );
       continue;
     }

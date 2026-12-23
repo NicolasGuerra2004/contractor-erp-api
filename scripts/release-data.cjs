@@ -20,8 +20,13 @@ const business = [
   'project_closure_adjustments',
 ];
 const technical = ['alert_preferences', 'change_revisions', 'alert_cycles'];
-const original = [...business, ...technical];
-const tables = [...original, 'retired_documents'];
+const original = [...business, ...technical, 'retired_documents'];
+const tables = [
+  ...original,
+  'project_commercial_decisions',
+  'creation_receipts',
+  'project_supports',
+];
 const versions = [
   { version: sourceVersion, migrations: previous, tables: original },
   { version: targetVersion, migrations: current, tables },
@@ -38,6 +43,8 @@ function snapshotSQL(version, full = true) {
   const schema = versions.find((s) => s.version === version);
   assert.ok(schema);
   const keys = {
+    project_commercial_decisions: 'project_id,project_version',
+    creation_receipts: 'actor_id,operation,key_hash',
     alert_preferences: 'user_id,occurrence',
     change_revisions: 'scope',
     alert_cycles: 'resource_id,family',
@@ -45,7 +52,12 @@ function snapshotSQL(version, full = true) {
   const hash = (expr) =>
     'encode(sha256(convert_to(' + expr + ",'UTF8')),'hex')";
   const parts = [...schema.tables, 'migrations'].map((table) => {
-    const row = hash('to_jsonb(r)::text');
+    // Compare only the pre-migration projection. New fields must also be unused (verify).
+    const row = hash(
+      !full && table === 'projects'
+        ? "(to_jsonb(r) - 'commercial_action' - 'agreed_total')::text"
+        : 'to_jsonb(r)::text',
+    );
     const key =
       'convert_to(jsonb_build_array(' +
       (keys[table] ?? 'id') +
@@ -84,7 +96,10 @@ async function verify(db, before) {
   assert.equal(before.version, sourceVersion);
   assert.deepEqual((await db.query(historicSQL))[0].snapshot, before.historic);
   const [state] = await db.query(
-    `SELECT EXISTS(SELECT FROM retired_documents) AS used`,
+    `SELECT EXISTS(SELECT FROM projects WHERE commercial_action IS NOT NULL OR agreed_total IS NOT NULL)
+       OR EXISTS(SELECT FROM project_commercial_decisions)
+       OR EXISTS(SELECT FROM creation_receipts)
+       OR EXISTS(SELECT FROM project_supports) AS used`,
   );
   assert.equal(
     state.used,

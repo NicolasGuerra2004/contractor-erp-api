@@ -7,6 +7,8 @@ INSERT INTO projects(client_id,sheet,date,title,status,payment_modality,total_ne
  '[{"amount":595000},{"amount":357000},{"amount":238000}]','/api/v1/files/projects/base.pdf' FROM clients WHERE name='A';
 INSERT INTO projects(client_id,sheet,date,title,status,total_net,additional_number,parent_project_id)
  SELECT client_id,41,date,'Extra','PAID',100000,1,id FROM projects;
+INSERT INTO retired_documents(folder,source_id,object_url,retired_by)
+ SELECT 'projects',p.id,'/api/v1/files/projects/old.pdf',u.id FROM projects p CROSS JOIN users u LIMIT 1;
 INSERT INTO project_orders(project_id,number,date,pdf_path)
  SELECT id,'OC-A','2026-01-02','/api/v1/files/orders/order.pdf' FROM projects WHERE title='Base';
 INSERT INTO project_details(project_id,item_number,description,quantity,unit_price,total,position)
@@ -44,11 +46,12 @@ const totals = `
  GROUP BY p.id)
  SELECT *,budget-billed AS difference,billed-paid AS receivable FROM totals ORDER BY sheet,additional_number`;
 const objects = {
-  projects: ['base'],
+  projects: ['base', 'old'],
   orders: ['order'],
   invoices: ['71', '72', '74', '75'],
   purchases: ['purchase'],
   debts: ['utility'],
+  supports: [],
 };
 const syntheticBody = (key) =>
   Buffer.from('%PDF-1.7 synthetic ' + key + '\n%%EOF');

@@ -5,6 +5,10 @@ import type { Project } from './entities/project.entity';
 const contains = (value: string) =>
   '%' + value.replace(/[\\%_]/g, '\\$&') + '%';
 
+// Compose decomposed accents first. Keep ñ distinct even on ASCII-only case folds.
+const searchText = (sql: string) =>
+  `translate(normalize(${sql}, NFC), 'ÁÉÍÓÚÜáéíóúüÑ', 'AEIOUUaeiouuñ')`;
+
 // The list has one row per project. Keep the exact import lookup independent.
 export function searchProjects(list: SelectQueryBuilder<Project>, raw: string) {
   const term = raw.replace(/^#(?=\d+(?:-\d+)?$)/, '');
@@ -15,10 +19,11 @@ export function searchProjects(list: SelectQueryBuilder<Project>, raw: string) {
   const invoice =
     'SELECT 1 FROM invoices i WHERE i.project_id=p.id AND CAST(i.sii_number AS text)';
   const words = [...new Set(term.split(/\s+/))];
+  const fields = searchText("concat_ws(' ',c.name,p.title,p.work_place)");
   const text = words.map((word, index) => {
     const key = 'word' + index;
     list.setParameter(key, contains(word));
-    return "concat_ws(' ',c.name,p.title,p.work_place) ILIKE :" + key;
+    return fields + ' ILIKE ' + searchText(':' + key);
   });
   const matches = [
     '(' + text.join(' AND ') + ')',

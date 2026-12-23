@@ -9,6 +9,7 @@ import { ProjectDetail } from './entities/project-details.entity';
 import { Project } from './entities/project.entity';
 import { ProjectsController } from './projects.controller';
 import { ProjectsService } from './projects.service';
+import { CommercialService } from './commercial.service';
 
 @Module({
   imports: [
@@ -23,7 +24,7 @@ import { ProjectsService } from './projects.service';
     AuthModule,
   ],
   controllers: [ProjectsController],
-  providers: [ProjectsService],
+  providers: [ProjectsService, CommercialService],
   exports: [ProjectsService, TypeOrmModule],
 })
 export class ProjectsModule {}

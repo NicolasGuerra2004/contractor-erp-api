@@ -1,4 +1,9 @@
+import { ProjectSupport } from './project-support.entity';
+import type { ProjectSupportDto } from './project-support.dto';
+import { duplicate } from '../common/utils/creation';
+import { identicalPdf } from './helpers/document-state';
 import { retireDocument } from './retire-document';
+import { hasPdfSignature } from './helpers/pdf';
 import { ProjectOrder } from '../projects/entities/project-order.entity';
 import { OrderDto } from '../projects/dto/order.dto';
 import { ProjectStatus } from '../projects/enums/projects-status.enum';
@@ -13,6 +18,7 @@ import { basename, extname } from 'path';
 import { EntityManager, Repository } from 'typeorm';
 import {
   checkVersion,
+  versionConflict,
   checkVersionedWrite,
   parseExpectedVersion,
 } from '../common/utils/version.util';
@@ -40,6 +46,79 @@ export class FilesService {
     private readonly debtRepository: Repository<Debt>,
   ) {}
 
+  async supports(id: string) {
+    if (!(await this.projectRepository.existsBy({ id })))
+      throw new NotFoundException('Project not found');
+    return this.projectRepository.manager.query(
+      'SELECT s.*, u.full_name AS actor_name FROM project_supports s LEFT JOIN users u ON u.id=s.actor_id WHERE s.project_id=$1 ORDER BY s.created_at DESC,s.id DESC',
+      [id],
+    ) as Promise<ProjectSupport[]>;
+  }
+
+  async addSupport(
+    id: string,
+    version: unknown,
+    data: ProjectSupportDto,
+    file: Express.Multer.File,
+    actor: string,
+  ) {
+    const expected = parseExpectedVersion(version);
+    if (
+      !file ||
+      file.mimetype !== 'application/pdf' ||
+      !hasPdfSignature(file.buffer)
+    )
+      throw new BadRequestException('Project support PDF required');
+    const project = await this.projectRepository.findOneBy({ id });
+    if (!project) throw new NotFoundException('Project not found');
+    checkVersion(project.version, expected);
+    const folder = FileFolder.SUPPORTS;
+    const reference = data.reference?.trim();
+    for (const row of await this.projectRepository.manager.findBy(
+      ProjectSupport,
+      { project_id: id, kind: data.kind },
+    )) {
+      if (
+        (row.reference ?? null) === (reference ?? null) &&
+        (row.date ?? null) === (data.date ?? null) &&
+        (await identicalPdf(this.storage, folder, row.pdf_path, file.buffer))
+      )
+        return Object.assign(row, { project_version: expected });
+    }
+    const name = fileNamer(file.mimetype);
+    await this.storage.put(folder, name, file.buffer, file.mimetype);
+    let committing = false;
+    try {
+      return await this.projectRepository.manager.transaction(
+        async (manager) => {
+          checkVersionedWrite(
+            await manager.update(
+              Project,
+              { id, version: expected },
+              { version: expected + 1 },
+            ),
+          );
+          const support = await manager.save(
+            ProjectSupport,
+            manager.create(ProjectSupport, {
+              project_id: id,
+              kind: data.kind,
+              reference,
+              date: data.date,
+              actor_id: actor,
+              pdf_path: '/api/v1/files/supports/' + name,
+            }),
+          );
+          committing = true;
+          return Object.assign(support, { project_version: expected + 1 });
+        },
+      );
+    } catch (error) {
+      if (!committing) await this.storage.discardRejected?.(folder, name);
+      throw error;
+    }
+  }
+
   async attachOrder(id: string, data: OrderDto, file: Express.Multer.File) {
     if (
       !file ||
@@ -50,25 +129,37 @@ export class FilesService {
     const number = data.number.trim();
     if (!(await this.projectRepository.existsBy({ id })))
       throw new NotFoundException('Project not found');
-    if (await this.orders.existsBy({ project: { id }, number }))
-      throw new ConflictException('Duplicate order');
     const name = fileNamer(file.mimetype);
     const folder = FileFolder.ORDERS;
     const pdf_path = '/api/v1/files/orders/' + name;
-    await this.storage.put(folder, name, file.buffer, file.mimetype);
+    let uploaded = false,
+      committing = false;
     try {
-      return await this.orders.save(
-        this.orders.create({
-          number,
-          date: data.date,
-          project: { id },
-          pdf_path,
-        }),
-      );
+      return await this.orders.manager.transaction(async (manager) => {
+        // Avoid sending a second object to storage when the same OC is submitted concurrently.
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+          ['oc:' + id.toLowerCase() + ':' + number],
+        );
+        const orders = manager.getRepository(ProjectOrder);
+        const existing = await orders.findOneBy({ project: { id }, number });
+        if (existing) throw duplicate('Duplicate order', existing);
+        await this.storage.put(folder, name, file.buffer, file.mimetype);
+        uploaded = true;
+        const row = await orders.save(
+          orders.create({ number, date: data.date, project: { id }, pdf_path }),
+        );
+        committing = true;
+        return row;
+      });
     } catch (error) {
-      await this.storage.discardRejected?.(folder, name);
-      if ((error as { code?: string }).code === '23505')
+      if (uploaded && !committing)
+        await this.storage.discardRejected?.(folder, name);
+      if ((error as { code?: string }).code === '23505') {
+        const row = await this.orders.findOneBy({ project: { id }, number });
+        if (row) throw duplicate('Duplicate order', row);
         throw new ConflictException('Duplicate order');
+      }
       throw error;
     }
   }
@@ -93,21 +184,44 @@ export class FilesService {
     }
     const name = fileNamer(file.mimetype);
     const url = `/api/v1/files/${folder}/${name}`;
-    const { entity, version, write } = await this.prepareAttachment(
+    const { entity, version, write, current } = await this.prepareAttachment(
       folder,
       entityId,
       url,
       versionInput,
     );
+    if (
+      file.mimetype === 'application/pdf' &&
+      current &&
+      (await identicalPdf(this.storage, folder, current, file.buffer))
+    ) {
+      // Recheck the version after reading the object, without generating a new change event.
+      const latest = await this.prepareAttachment(
+        folder,
+        entityId,
+        url,
+        versionInput,
+      );
+      if (latest.current !== current) versionConflict();
+      return {
+        entity,
+        id: entityId,
+        file_name: basename(current),
+        url: current,
+        version: version === undefined ? undefined : version - 1,
+      };
+    }
+    let committing = false;
     await this.storage.put(folder, name, file.buffer, file.mimetype);
     try {
       await this.projectRepository.manager.transaction(async (manager) => {
         const previous = await write(manager);
         await retireDocument(manager, folder, entityId, previous, actor);
+        committing = true;
       });
       return { entity, id: entityId, file_name: name, url, version };
     } catch (error) {
-      await this.storage.discardRejected?.(folder, name);
+      if (!committing) await this.storage.discardRejected?.(folder, name);
       throw error;
     }
   }
@@ -121,10 +235,12 @@ export class FilesService {
     versionInput: unknown,
   ) {
     if (folder === FileFolder.DEBTS) {
-      if (!(await this.debtRepository.existsBy({ id })))
+      const currentDebt = await this.debtRepository.findOneBy({ id });
+      if (!currentDebt)
         throw new NotFoundException(`debt with id "${id}" not found`);
       return {
         entity: 'debt',
+        current: currentDebt.receipt_path,
         version: undefined,
         write: async (manager: EntityManager) => {
           const debt = await manager.findOne(Debt, {
@@ -141,6 +257,30 @@ export class FilesService {
     const expected = parseExpectedVersion(versionInput);
     const version = expected + 1;
     const condition = { id, version: expected };
+    if (folder === FileFolder.SUPPORTS) {
+      if (!url.endsWith('.pdf'))
+        throw new BadRequestException('Project support PDF required');
+      const current = await this.projectRepository.manager.findOneBy(
+        ProjectSupport,
+        { id },
+      );
+      if (!current) throw new NotFoundException('Project support not found');
+      checkVersion(current.version, expected);
+      return {
+        entity: 'project_support',
+        current: current.pdf_path,
+        version,
+        write: async (manager: EntityManager) => {
+          checkVersionedWrite(
+            await manager.update(ProjectSupport, condition, {
+              pdf_path: url,
+              version,
+            }),
+          );
+          return current.pdf_path;
+        },
+      };
+    }
     const purchase = folder === FileFolder.PURCHASES;
     const project = folder === FileFolder.PROJECTS;
     const pdfRepository = project
@@ -186,14 +326,35 @@ export class FilesService {
       checkVersionedWrite(result);
       return record.pdf_path;
     };
-    return { entity, version, write };
+    return {
+      entity,
+      version,
+      write,
+      current:
+        record instanceof PurchaseDocument
+          ? record.receipt_path
+          : record.pdf_path,
+    };
   }
 
-  private hasReference(folder: FileFolder, url: string) {
+  private async hasReference(folder: FileFolder, url: string) {
     switch (folder) {
+      case FileFolder.SUPPORTS:
+        return this.projectRepository.manager.existsBy(ProjectSupport, {
+          pdf_path: url,
+        });
       case FileFolder.ORDERS:
         return this.orders.existsBy({ pdf_path: url });
       case FileFolder.PROJECTS:
+        if (url.startsWith('/api/v1/files/projects/agreement-'))
+          return (
+            (
+              await this.projectRepository.query(
+                'SELECT 1 FROM project_commercial_decisions WHERE pdf_path=$1',
+                [url],
+              )
+            ).length > 0
+          );
         return this.projectRepository.existsBy({ pdf_path: url });
       case FileFolder.INVOICES:
         return this.invoiceRepository.existsBy({ pdf_path: url });
@@ -230,10 +391,7 @@ export class FilesService {
     if (bytesRead < 4) return false;
 
     if (mimeType === 'application/pdf') {
-      return (
-        buffer.subarray(0, 5).toString('ascii') === '%PDF-' &&
-        buffer.subarray(-2048).includes('%%EOF')
-      );
+      return hasPdfSignature(buffer);
     }
 
     if (mimeType === 'image/jpeg') {

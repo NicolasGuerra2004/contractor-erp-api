@@ -48,12 +48,13 @@ withCluster(async (env) => {
     let origin = await app.getUrl();
     let base = origin + '/api/v1/';
     let token;
+    let clientVersion = config.previousVersion;
     async function call(path, data, method = data ? 'POST' : 'GET') {
       const form = data instanceof FormData;
       const r = await fetch(base + path, {
         method,
         headers: {
-          'X-ERP-Client-Version': config.previousVersion,
+          'X-ERP-Client-Version': clientVersion,
           Authorization: 'Bearer ' + token,
           ...(!form && { 'Content-Type': 'application/json' }),
         },
@@ -245,7 +246,7 @@ withCluster(async (env) => {
     assert.equal(unchanged.invoices.length, 3);
     assert.equal(unchanged.progress.invoiced, 1000000);
     console.log(
-      '0.2.3 shows all 3 invoices. Unpaid closure and unapproved excess blocked.',
+      '0.2.4 shows all 3 invoices. Unpaid closure and unapproved excess blocked.',
     );
     const other = await call('auth/register', {
       email: 'second@example.org',
@@ -254,130 +255,6 @@ withCluster(async (env) => {
     });
     await page.context().close();
     assert.equal(browser.contexts().length, 0);
-    const { verifyClientGate } = await import(
-      pathToFileURL(paths.join(frontend, 'scripts/verify-client.mjs')).href
-    );
-    const origins = ['https://tauri.localhost', 'http://tauri.localhost', web];
-    const probe = () =>
-      verifyClientGate(
-        origin + '/api/v1',
-        origins,
-        config.targetVersion,
-        config.minimumClientVersion,
-      );
-    await assert.rejects(probe());
-    await app.close();
-    process.env.ERP_MIN_CLIENT_VERSION = config.minimumClientVersion;
-    app = await NestFactory.create(AppModule, {
-      logger: false,
-      abortOnError: false,
-    });
-    app.enableCors({ origin: origins, credentials: true });
-    configureApi(app);
-    await app.listen(0, '127.0.0.1');
-    origin = await app.getUrl();
-    base = origin + '/api/v1/';
-    await probe();
-    console.log('Both PCs offline. Gate and Windows CORS verified.');
-    async function boot(saved) {
-      const pc = await browser.newPage({ serviceWorkers: 'block' });
-      pc.setDefaultTimeout(6500);
-      pc.on('dialog', (dialog) => dialog.accept());
-      await pc.route('**/*', routeOffline);
-      await pc.addInitScript(
-        ({ saved, version }) => {
-          if (saved) localStorage.setItem('erp_token', saved);
-          window.attempts = 0;
-          window.__TAURI_INTERNALS__ = {
-            transformCallback: () => 1,
-            invoke: async (cmd) => {
-              if (cmd === 'updates_enabled') return true;
-              if (cmd === 'plugin:updater|check')
-                return {
-                  rid: 1,
-                  currentVersion: '0.2.3',
-                  version,
-                  rawJson: {},
-                };
-              if (cmd === 'plugin:updater|download_and_install') {
-                window.attempts++;
-                throw Error('Synthetic bridge. No installer executed.');
-              }
-            },
-          };
-        },
-        { saved, version: config.targetVersion },
-      );
-      await pc.goto(web + '/folios');
-      if (saved)
-        await pc
-          .getByText('Obra ' + n, { exact: true })
-          .first()
-          .waitFor();
-      else await pc.locator('form').waitFor();
-      await pc
-        .getByRole('button', { name: 'Actualizar a ' + config.targetVersion })
-        .click();
-      await pc.getByText(/No se pudo verificar/).waitFor();
-      assert.equal(await pc.evaluate(() => window.attempts), 1);
-      await pc.context().close();
-    }
-    const version = { 'X-ERP-Client-Version': config.previousVersion };
-    for (const [i, jwt] of [token, other.token].entries()) {
-      const auth = {
-        Authorization: 'Bearer ' + jwt,
-        'Content-Type': 'application/json',
-      };
-      await boot(jwt);
-      for (const [method, path, body] of [
-        ['GET', 'auth/check-status'],
-        [
-          'PATCH',
-          'projects/' + sale.id,
-          { status: 'PENDING', expected_version: 2 },
-        ],
-        [
-          'PATCH',
-          'projects/' + sale.id,
-          { status: 'PAID', expected_version: 2 },
-        ],
-        ['POST', 'invoices', { project_id: sale.id }],
-        ['DELETE', 'invoices/' + unchanged.invoices[0].id],
-        ['POST', 'auth/login', {}],
-      ]) {
-        assert.ok(typeof path === 'string' && typeof method === 'string');
-        const result = await fetch(base + path, {
-          method,
-          headers: auth,
-          body: JSON.stringify(body),
-        });
-        assert.equal(result.status, 426, path);
-        assert.equal(
-          (await result.json()).minimum,
-          config.minimumClientVersion,
-        );
-      }
-      const restored = await fetch(base + 'auth/check-status', {
-        headers: { ...auth, ...version },
-      });
-      assert.equal(restored.status, 200);
-      const state = await fetch(base + 'projects/' + n, {
-        headers: { ...auth, ...version },
-      });
-      assert.equal(state.status, 200);
-      const after = await state.json();
-      assert.equal(after.status, unchanged.status);
-      assert.equal(after.version, unchanged.version);
-      assert.deepEqual(after.progress, unchanged.progress);
-      assert.equal(after.invoices.length, 3);
-      console.log(
-        'PC',
-        i + 1,
-        'unversioned requests denied, session and financial balances preserved.',
-      );
-    }
-    await boot(null);
-    await exerciseRecovery();
     const pc = await browser.newPage({ serviceWorkers: 'block' });
     pc.setDefaultTimeout(8000);
     pc.on('dialog', (dialog) => dialog.accept());
@@ -414,11 +291,138 @@ withCluster(async (env) => {
     );
     await pc.context().close();
     console.log(
-      'Published 0.2.3 UI replaced invoice PDF without changing balances',
+      'Published 0.2.4 UI replaced invoice PDF without changing balances',
     );
+    const { verifyClientGate } = await import(
+      pathToFileURL(paths.join(frontend, 'scripts/verify-client.mjs')).href
+    );
+    const origins = ['https://tauri.localhost', 'http://tauri.localhost', web];
+    const probe = () =>
+      verifyClientGate(
+        origin + '/api/v1',
+        origins,
+        config.targetVersion,
+        config.minimumClientVersion,
+      );
+    await assert.rejects(probe());
+    await app.close();
+    process.env.ERP_MIN_CLIENT_VERSION = config.minimumClientVersion;
+    clientVersion = config.targetVersion;
+    app = await NestFactory.create(AppModule, {
+      logger: false,
+      abortOnError: false,
+    });
+    app.enableCors({ origin: origins, credentials: true });
+    configureApi(app);
+    await app.listen(0, '127.0.0.1');
+    origin = await app.getUrl();
+    base = origin + '/api/v1/';
+    await probe();
+    console.log('Both PCs offline. Gate and Windows CORS verified.');
+    async function boot(saved) {
+      const pc = await browser.newPage({ serviceWorkers: 'block' });
+      pc.setDefaultTimeout(6500);
+      pc.on('dialog', (dialog) => dialog.accept());
+      await pc.route('**/*', routeOffline);
+      await pc.addInitScript(
+        ({ saved, version }) => {
+          if (saved) localStorage.setItem('erp_token', saved);
+          window.attempts = 0;
+          window.__TAURI_INTERNALS__ = {
+            transformCallback: () => 1,
+            invoke: async (cmd) => {
+              if (cmd === 'updates_enabled') return true;
+              if (cmd === 'plugin:updater|check')
+                return {
+                  rid: 1,
+                  currentVersion: '0.2.4',
+                  version,
+                  rawJson: {},
+                };
+              if (cmd === 'plugin:updater|download_and_install') {
+                window.attempts++;
+                throw Error('Synthetic bridge. No installer executed.');
+              }
+            },
+          };
+        },
+        { saved, version: config.targetVersion },
+      );
+      await pc.goto(web + '/folios');
+      if (!saved) await pc.locator('form').waitFor();
+      else
+        await pc
+          .getByText('Actualización obligatoria', { exact: true })
+          .waitFor();
+      await pc
+        .getByRole('button', { name: 'Actualizar a ' + config.targetVersion })
+        .click();
+      await pc.getByText(/No se pudo verificar/).waitFor();
+      assert.equal(await pc.evaluate(() => window.attempts), 1);
+      await pc.context().close();
+    }
+    const version = { 'X-ERP-Client-Version': config.targetVersion };
+    async function expectUpgrade(method, path, body, headers) {
+      const result = await fetch(base + path, {
+        method,
+        headers,
+        body: JSON.stringify(body),
+      });
+      assert.equal(result.status, 426, path);
+      assert.equal((await result.json()).minimum, config.minimumClientVersion);
+    }
+    for (const [i, jwt] of [token, other.token].entries()) {
+      const auth = {
+        Authorization: 'Bearer ' + jwt,
+        'Content-Type': 'application/json',
+      };
+      await boot(jwt);
+      for (const [method, path, body] of [
+        ['GET', 'auth/check-status'],
+        [
+          'PATCH',
+          'projects/' + sale.id,
+          { status: 'PENDING', expected_version: 2 },
+        ],
+        [
+          'PATCH',
+          'projects/' + sale.id,
+          { status: 'PAID', expected_version: 2 },
+        ],
+        ['POST', 'invoices', { project_id: sale.id }],
+        ['DELETE', 'invoices/' + unchanged.invoices[0].id],
+        ['POST', 'auth/login', {}],
+      ]) {
+        assert.ok(typeof path === 'string' && typeof method === 'string');
+        await expectUpgrade(method, path, body, auth);
+        await expectUpgrade(method, path, body, {
+          ...auth,
+          'X-ERP-Client-Version': config.previousVersion,
+        });
+      }
+      const restored = await fetch(base + 'auth/check-status', {
+        headers: { ...auth, ...version },
+      });
+      assert.equal(restored.status, 200);
+      const state = await fetch(base + 'projects/' + n, {
+        headers: { ...auth, ...version },
+      });
+      assert.equal(state.status, 200);
+      const after = await state.json();
+      assert.equal(after.status, unchanged.status);
+      assert.equal(after.version, unchanged.version);
+      assert.deepEqual(after.progress, unchanged.progress);
+      assert.equal(after.invoices.length, 3);
+      console.log(
+        'PC',
+        i + 1,
+        '0.2.4 and unversioned requests denied, session and financial balances preserved.',
+      );
+    }
+    await boot(null);
+    await exerciseRecovery();
     async function exerciseRecovery() {
       const auth = { ...version, Authorization: 'Bearer ' + token };
-      const state = async () => (await call('retired-documents')).data;
       const file = (name) => {
         const data = new FormData();
         const bytes = Buffer.from(pdf([[name]]));
@@ -430,6 +434,10 @@ withCluster(async (env) => {
         return { data, bytes };
       };
       const record = await create(n + 10);
+      const state = async () =>
+        (await call('retired-documents')).data.filter(
+          (e) => e.source_id === record.id,
+        );
       const upload = 'files/projects/' + record.id + '?expected_version=';
       const original = file('Original');
       const first = await call(upload + 1, original.data);
@@ -510,11 +518,11 @@ withCluster(async (env) => {
         404,
       );
       console.log(
-        '0.2.3 -> 0.2.4 replacement, unlink, audit, stale write, private copy and byte-exact recovery OK',
+        '0.2.4 -> 0.2.5 replacement, unlink, audit, stale write, private copy and byte-exact recovery OK',
       );
     }
     console.log(
-      '0.2.3 login reaches the simulated updater. No installation executed.',
+      '0.2.4 login reaches the simulated updater. No installation executed.',
     );
   } finally {
     await browser?.close();

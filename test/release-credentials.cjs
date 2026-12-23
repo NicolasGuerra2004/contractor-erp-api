@@ -91,7 +91,8 @@ function fixture(t) {
     origin: async (env) => {
       assert.ok(
         env.DB_API_USERNAME === entries.get('erp-api-v0-2-2-user:1') ||
-          env.DB_API_USERNAME === 'erp_api_v0_2_3',
+          env.DB_API_USERNAME === 'erp_api_v0_2_3' ||
+          env.DB_API_USERNAME === 'erp_api_v0_2_4',
       );
       assert.ok([...entries.values()].includes(env.DB_API_PASSWORD));
     },
@@ -439,6 +440,23 @@ void test('legacy drift, numeric pin, interrupted Verify, web only and next back
     ),
   );
   assert.ok(logs.some((line) => line.includes('usa erp-migrate-password:1')));
+  options.config.previousVersion = '0.2.4';
+  options.config.previousPackage = options.id;
+  options.id = 'E'.repeat(64);
+  options.version = '0.2.5';
+  const origin024 = state.name;
+  await run('issue');
+  await run('resume');
+  await run('resume');
+  activate('15');
+  state.serving = state.ready = origin024;
+  await run('staged');
+  await assert.rejects(run('verify'));
+  delete state.serving;
+  delete state.ready;
+  await run('verify');
+  assert.equal(state.adds, 3);
+  assert.equal(parse(read()).DB_API_SECRET_VERSION, '15');
 });
 void test('unknown origin, account, ambiguous password, role and destination stop before mutation', async (t) => {
   const { run, state, vars, entries, read, original } = fixture(t);

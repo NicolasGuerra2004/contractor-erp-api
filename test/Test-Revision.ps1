@@ -14,7 +14,7 @@ $service='mock'
 $project='mock'
 $region='mock'
 $revision='mock-v024'
-$minimumClient='0.2.3'
+$minimumClient='0.2.5'
 if (!$deploy[0].Extent.Text.Contains('--update-env-vars=DB_USERNAME=$login,ERP_MIN_CLIENT_VERSION=$minimumClient')) { throw 'Missing deployment floor' }
 # Only evaluate the two read-only assertions with a local stub.
 function gcloud.cmd {
@@ -93,20 +93,20 @@ function Invoke-WriterCheck($Mode) {
   $script:staged = $true
 }
 $writer = @{key='17'}
-$login = 'erp_api_v0_2_4'
+$login = 'erp_api_v0_2_5'
 $pinned = 'example.invalid/mock'
 $suffix = 'mock'
 function gcloud.cmd {
   $script:captured = @($args)
   $global:LASTEXITCODE = 0
 }
-foreach ($previousApi in @('0.2.2','0.2.3')) {
+foreach ($previousApi in @('0.2.2','0.2.4')) {
   $script:staged=$false
   & $deployScript
   if (!$script:staged) { throw 'Skipped no-traffic validation' }
   if (($captured -ccontains '--remove-secrets=DB_USERNAME,ADMIN_PASSWORD') -ne ($previousApi -eq '0.2.2') -or
     $captured -cnotcontains '--update-secrets=DB_PASSWORD=erp-api-writer-password:17' -or
-    $captured -cnotcontains '--update-env-vars=DB_USERNAME=erp_api_v0_2_4,ERP_MIN_CLIENT_VERSION=0.2.3' -or
+    $captured -cnotcontains '--update-env-vars=DB_USERNAME=erp_api_v0_2_5,ERP_MIN_CLIENT_VERSION=0.2.5' -or
     $captured -ccontains '' -or $captured -ccontains 'latest') {
     throw 'Unsafe deployment arguments'
   }

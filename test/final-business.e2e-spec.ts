@@ -16,11 +16,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
+import { legacyDraft } from './legacy-invoice';
 import { AppModule } from '../src/app.module';
 import { getChileTodayString } from '../src/common/utils/date.util';
 import { configureApi } from '../src/config/api.config';
 import source from '../src/config/typeorm.config';
 import { inventory } from '../src/files/inventory';
+import { CommercialDecisions1798000000000 } from '../src/database/migrations/1798000000000-CommercialDecisions';
 
 describe('Final business rules (e2e)', () => {
   if (source.options.type !== 'postgres')
@@ -254,6 +256,7 @@ describe('Final business rules (e2e)', () => {
       });
       await post('invoices', {
         project_id: id,
+        sii_number: 8142,
         installment_number: 3,
         issue_date: '2026-02-01',
         ...amounts,
@@ -586,6 +589,21 @@ describe('Final business rules (e2e)', () => {
     }
   });
 
+  it('requires a positive SII number before creating any invoice', async () => {
+    const project_id = await project();
+    const data = { project_id, issue_date: '2026-04-10', ...amounts };
+    for (const sii_number of [undefined, null, '', 0, -1, 1.5, 2147483648]) {
+      const result = await post('invoices', { ...data, sii_number }).expect(
+        400,
+      );
+      if (sii_number == null)
+        expect(result.body.message).toContain(
+          'Ingresa el número SII de la factura.',
+        );
+    }
+    expect((await get('projects/' + project_id)).body.invoices).toEqual([]);
+  });
+
   it('excludes drafts everywhere, then uses actual business dates when issued, paid and corrected', async () => {
     const project_id = await project();
     const data = {
@@ -602,14 +620,14 @@ describe('Final business rules (e2e)', () => {
     const invalid = [{ status: 'PAID' }, cancel, { paid_at: '2023-02-10' }];
     for (const fields of invalid)
       await post('invoices', { ...data, ...fields }).expect(400);
-    const draft = await create('invoices', data);
-    const path = 'invoices/' + draft.id;
+    const path = 'invoices/' + (await legacyDraft(db, data));
+    const draft = (await get(path).expect(200)).body;
     expect(draft).toMatchObject({
       version: 1,
       is_draft: true,
       status: 'PENDING',
     });
-    await post('invoices', data).expect(201);
+    await legacyDraft(db, data);
     for (const fields of invalid)
       await patch(path, { ...fields, expected_version: 1 }).expect(400);
     await expect(
@@ -936,13 +954,12 @@ describe('Final business rules (e2e)', () => {
         folder === 'projects'
           ? await project()
           : folder === 'invoices'
-            ? (
-                await create('invoices', {
-                  project_id: await project(),
-                  issue_date: '2024-01-01',
-                  ...amounts,
-                })
-              ).id
+            ? await legacyDraft(db, {
+                project_id: await project(),
+                issue_date: '2024-01-01',
+                due_date: '2024-01-31',
+                ...amounts,
+              })
             : folder === 'purchases'
               ? (
                   await create('materials', {
@@ -1374,7 +1391,7 @@ describe('Final business rules (e2e)', () => {
       (await get('reports/notifications?details=1').expect(200)).body.filter(
         (a: { id: string }) => a.id === row.id,
       );
-    const draft = await create('invoices', {
+    const draftId = await legacyDraft(db, {
       project_id: row.id,
       issue_date: day(-4),
       due_date: day(-1),
@@ -1387,7 +1404,7 @@ describe('Final business rules (e2e)', () => {
         expect.objectContaining({
           kind: 'plan_overdue',
           days: -1,
-          invoice_id: draft.id,
+          invoice_id: draftId,
           amount: 40,
         }),
         expect.objectContaining({ kind: 'plan_soon', days: 7, installment: 2 }),
@@ -1398,7 +1415,7 @@ describe('Final business rules (e2e)', () => {
         }),
       ]),
     );
-    await patch('invoices/' + draft.id, {
+    await patch('invoices/' + draftId, {
       sii_number: 908871,
       expected_version: 1,
     }).expect(200);
@@ -1736,5 +1753,471 @@ describe('Final business rules (e2e)', () => {
     await check('2025-12-31', 2026, 1);
     await update({ date: '2026-01-01' });
     await check('2026-01-01', 2025, 12);
+  });
+
+  it('keeps pending, partial and full commercial terms separate from paid invoices', async () => {
+    const base = projectData();
+    const work = await create('projects', {
+      ...base,
+      sheet: 4517,
+      total_net: 198000,
+      utilities: 33000,
+      markup_bps: 2000,
+      requires_order: false,
+      details: [{ ...base.details[0], unit_price: 165000, total: 165000 }],
+      status: 'COMPLETED',
+    });
+    const path = 'projects/' + work.id;
+    const endpoint = path + '/commercial-decisions';
+    const read = async () => (await get(path).expect(200)).body;
+    const terms = (p: { version: number; billing_revision: string }) => ({
+      expected_version: p.version,
+      billing_revision: p.billing_revision,
+    });
+    const discount = {
+      action: 'DISCOUNT',
+      reason: 'Acuerdo por el precio base',
+      agreement_type: 'VERBAL',
+      final_total: 196350,
+      confirmed: true,
+    };
+    const close = { status: 'PAID', work_completed_confirmation: true };
+    const invoice = await create('invoices', {
+      project_id: work.id,
+      sii_number: 94517,
+      issue_date: '2026-11-12',
+      paid_at: '2026-11-13',
+      status: 'PAID',
+      net_amount: 165000,
+      iva_amount: 31350,
+      total_amount: 196350,
+    });
+    const stale = terms(await read());
+    const pdf = Buffer.from('%PDF-1.7\n%%EOF');
+    const uploaded = (
+      await api
+        .post(prefix + 'files/invoices/' + invoice.id)
+        .set('Authorization', auth)
+        .query({ expected_version: 1 })
+        .attach('file', pdf, 'invoice.pdf')
+        .expect(201)
+    ).body;
+    const files = [
+      join(process.cwd(), 'static', 'uploads', 'invoices', uploaded.file_name),
+    ];
+    try {
+      const current = await read();
+      const before = await dashboard('2026-11');
+      const alerts = async () =>
+        (
+          await get('reports/notifications?details=1&accounts=1').expect(200)
+        ).body.filter((a: { id: string }) => a.id === work.id);
+      await api.get(prefix + endpoint).expect(401);
+      await api
+        .post(prefix + endpoint)
+        .send({ ...terms(current), ...discount })
+        .expect(401);
+      expect(
+        (await post(endpoint, { ...stale, ...discount }).expect(409)).body.code,
+      ).toBe('VERSION_CONFLICT');
+      for (const invalid of [
+        { confirmed: false },
+        { confirmed: undefined },
+        { reason: '   ' },
+        { agreement_type: 'NO' },
+        { agreement_type: undefined },
+        { final_total: 1.5 },
+        { final_total: -1 },
+        { final_total: undefined },
+        { final_total: 235620 },
+        { actor_id: work.id },
+      ]) {
+        await post(endpoint, {
+          ...terms(current),
+          ...discount,
+          ...invalid,
+        }).expect(400);
+      }
+      expect(
+        (
+          await post(endpoint, {
+            ...terms(current),
+            ...discount,
+            final_total: 196349,
+          }).expect(409)
+        ).body.code,
+      ).toBe('BELOW_INVOICED');
+      await patch(path, { ...terms(current), ...close }).expect(400);
+      // Removing the 20% markup in the closure itself would bypass the agreement.
+      const rewritten = await patch(path, {
+        ...terms(current),
+        ...close,
+        total_net: 165000,
+        utilities: 0,
+        markup_bps: 0,
+      }).expect(400);
+      expect(rewritten.body.code).toBe('CLOSURE_BUDGET_CHANGE');
+      expect((await read()).total_net).toBe(198000);
+      expect((await get(endpoint)).body).toEqual([]);
+      const later = {
+        ...terms(current),
+        action: 'COLLECT_LATER',
+        reason: 'Se cobrará el recargo',
+      };
+      const attempts = await Promise.all([
+        post(endpoint, later),
+        post(endpoint, later),
+      ]);
+      expect(attempts.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+        201, 409,
+      ]);
+      const a = await read();
+      expect(a.progress).toMatchObject({
+        gross: 235620,
+        pending_invoice: 39270,
+        pending_payment: 0,
+        paid: 196350,
+      });
+      expect(
+        (await patch(path, { ...terms(a), ...close }).expect(400)).body.code,
+      ).toBe('COMMERCIAL_PENDING');
+      const review = await create(endpoint, {
+        ...terms(a),
+        action: 'REVIEW',
+        reason: 'Revisar con el cliente',
+      });
+      expect(review.progress.pending_invoice).toBe(39270);
+      const form = () =>
+        api
+          .post(prefix + endpoint)
+          .set('Authorization', auth)
+          .field({
+            ...terms(review),
+            ...discount,
+            agreement_type: 'WRITTEN',
+            final_total: 210000,
+            confirmed: 'true',
+          });
+      await form()
+        .attach('file', Buffer.from('not a pdf'), 'invalid.pdf')
+        .expect(400);
+      const c = (await form().attach('file', pdf, 'agreement.pdf').expect(201))
+        .body;
+      const history = (await get(endpoint).expect(200)).body;
+      const proof = history[0].pdf_path;
+      files.push(
+        join(
+          process.cwd(),
+          'static',
+          'uploads',
+          'projects',
+          proof.split('/').at(-1),
+        ),
+      );
+      await api.get(proof).expect(401);
+      await api.get(proof).set('Authorization', auth).expect(200);
+      expect(
+        await inventory(db, join(process.cwd(), 'static', 'uploads')),
+      ).toContainEqual(
+        expect.objectContaining({
+          record_id: work.id,
+          referenced: true,
+          file: proof.split('/').at(-1),
+        }),
+      );
+      expect(history[0]).toMatchObject({
+        previous_total: 235620,
+        discount: 25620,
+        final_total: 210000,
+        agreement_type: 'WRITTEN',
+        actor_id: expect.any(String),
+        recorded_at: expect.any(String),
+        confirmed: true,
+      });
+      expect(c.progress).toMatchObject({
+        pending_invoice: 13650,
+        invoiced: 196350,
+        paid: 196350,
+      });
+      expect(c.total_net).toBe(198000);
+      expect(
+        (await get('projects?search=4517').expect(200)).body.data,
+      ).toContainEqual(
+        expect.objectContaining({
+          id: work.id,
+          billing: expect.objectContaining({ gross: 210000 }),
+        }),
+      );
+      const after = await dashboard('2026-11');
+      expect(after.budgets.remaining_total).toBe(
+        before.budgets.remaining_total - 25620,
+      );
+      expect(after.billing).toEqual(before.billing);
+      expect(after.collections).toEqual(before.collections);
+      expect(after.tax_balance).toEqual(before.tax_balance);
+      expect(
+        (await get('reports/' + path).expect(200)).body.billing,
+      ).toMatchObject({
+        pending_to_invoice_total: 13650,
+        pending_collection: 0,
+        commercial: { discount: 25620 },
+      });
+      expect(
+        (await get('reports/clients/' + clientId).expect(200)).body.summary
+          .total_commercial_discount,
+      ).toBe(25620);
+      expect(await alerts()).toContainEqual(
+        expect.objectContaining({ kind: 'partial', amount: 13650 }),
+      );
+      expect(
+        (await patch(path, { ...terms(c), ...close }).expect(400)).body.code,
+      ).toBe('OUTSIDE_TOLERANCE');
+      await patch(path, {
+        expected_version: c.version,
+        total_net: 198000,
+      }).expect(409);
+      const b = await create(endpoint, { ...terms(c), ...discount });
+      expect(b.commercial).toMatchObject({
+        original_total: 235620,
+        discount: 39270,
+        final_total: 196350,
+      });
+      expect(b.invoices).toEqual(current.invoices);
+      expect(b.progress).toMatchObject({ pending_invoice: 0, can_close: true });
+      expect(await alerts()).toContainEqual(
+        expect.objectContaining({ kind: 'settled' }),
+      );
+      const excess = await post('invoices', {
+        project_id: work.id,
+        issue_date: '2026-11-13',
+        sii_number: 94518,
+        ...amounts,
+      }).expect(409);
+      expect(excess.body.calculation.budget).toBe(196350);
+      expect(excess.body.message).toContain('precio final acordado');
+      const closed = (await patch(path, { ...terms(b), ...close }).expect(200))
+        .body;
+      expect(closed.active_closure_adjustment).toBeNull();
+      const revert = {
+        action: 'REVERT',
+        reason: 'Reponer precio original',
+        confirmed: true,
+      };
+      await post(endpoint, { ...terms(closed), ...revert }).expect(409);
+      const reopened = (
+        await patch(path, {
+          expected_version: closed.version,
+          status: 'COMPLETED',
+        }).expect(200)
+      ).body;
+      const restored = await create(endpoint, {
+        ...terms(reopened),
+        ...revert,
+      });
+      expect(restored.progress.pending_invoice).toBe(39270);
+      expect(restored.invoices).toEqual(current.invoices);
+      const rows = (await get(endpoint)).body;
+      expect(rows.map((r: { action: string }) => r.action)).toEqual([
+        'REVERT',
+        'DISCOUNT',
+        'DISCOUNT',
+        'REVIEW',
+        'COLLECT_LATER',
+      ]);
+      expect(rows[1]).toMatchObject({
+        pdf_path: null,
+        agreement_type: 'VERBAL',
+        previous_total: 210000,
+      });
+      await api.get(proof).set('Authorization', auth).expect(200);
+      const minor = await create(endpoint, {
+        ...terms(restored),
+        ...discount,
+        final_total: 197350,
+      });
+      const smallClose = { ...terms(minor), ...close };
+      await patch(path, smallClose).expect(400);
+      await patch(path, {
+        ...smallClose,
+        adjustment_confirmation: { amount: 999, reason: 'Redondeo' },
+      }).expect(400);
+      const paid = (
+        await patch(path, {
+          ...smallClose,
+          adjustment_confirmation: { amount: 1000, reason: 'Redondeo' },
+        }).expect(200)
+      ).body;
+      expect(paid.active_closure_adjustment.difference).toBe(1000);
+      expect(paid.commercial.final_total).toBe(197350);
+      expect(paid.progress.paid).toBe(196350);
+      expect(paid.progress.pending_invoice).toBe(0);
+      await expect(
+        db.transaction((manager) =>
+          new CommercialDecisions1798000000000().down(manager.queryRunner!),
+        ),
+      ).rejects.toThrow('Preserve commercial decisions');
+    } finally {
+      for (const file of files) await unlink(file);
+    }
+  }, 30000);
+
+  it('does not erase unpaid bills or waive required PDFs or orders', async () => {
+    const work = await create('projects', {
+      ...projectData(),
+      status: 'COMPLETED',
+      requires_order: false,
+    });
+    const path = 'projects/' + work.id;
+    const invoice = await create('invoices', {
+      project_id: work.id,
+      sii_number: 94519,
+      issue_date: '2026-11-12',
+      net_amount: 80,
+      iva_amount: 15,
+      total_amount: 95,
+    });
+    const decision = {
+      action: 'DISCOUNT',
+      agreement_type: 'OTHER',
+      confirmed: true,
+      reason: 'Ajuste',
+      final_total: 95,
+    };
+    const close = async (code: string) => {
+      const p = (await get(path)).body;
+      const attempt = await patch(path, {
+        expected_version: p.version,
+        billing_revision: p.billing_revision,
+        status: 'PAID',
+        work_completed_confirmation: true,
+      }).expect(400);
+      expect(attempt.body.code).toBe(code);
+    };
+    const state = (await get(path)).body;
+    const input = {
+      ...decision,
+      expected_version: state.version,
+      billing_revision: state.billing_revision,
+    };
+    await post(path + '/commercial-decisions', {
+      ...input,
+      final_total: 94,
+    }).expect(409);
+    const adjusted = await create(path + '/commercial-decisions', input);
+    expect(adjusted.progress.pending_payment).toBe(95);
+    await close('UNPAID_INVOICE');
+    await patch('invoices/' + invoice.id, {
+      expected_version: invoice.version,
+      status: 'PAID',
+      paid_at: '2026-11-13',
+    }).expect(200);
+    await close('INVOICE_PDF');
+    await db.query(
+      "UPDATE invoices SET pdf_path='/api/v1/files/invoices/unavailable.pdf' WHERE id=$1",
+      [invoice.id],
+    );
+    await close('INVOICE_PDF');
+    await patch(path, {
+      expected_version: adjusted.version,
+      requires_order: true,
+    }).expect(200);
+    await close('ORDER_REQUIRED');
+  });
+
+  it('finds accented folio text without conflating ñ, identifiers or literal wildcards', async () => {
+    const client = await create('clients', {
+      name: 'CÓRDOVA',
+      rut: '22.222.222-2',
+    });
+    const input = {
+      ...projectData(),
+      client_id: client.id,
+      title: 'Instalacio\u0301n de tuberías 50%_A',
+      work_place: 'Ñuñoa, Edificio Águila',
+      date: '2026-08-04',
+      status: 'COMPLETED',
+    };
+    const first = await create('projects', input);
+    const second = await create('projects', {
+      ...input,
+      sheet: sheet++,
+      status: 'PENDING',
+    });
+    const find = async (search: string, filters: object = {}) =>
+      (
+        await get('projects')
+          .query({ search, order: 'ASC', ...filters })
+          .expect(200)
+      ).body;
+    for (const term of [
+      'CÓRDOVA',
+      'CORDOVA',
+      'cordova',
+      'Córdova',
+      'cordov',
+      'Co\u0301rdova',
+      'cordóva',
+      'instalacion',
+      'TUBERIAS',
+      'águila',
+      'AGUILA',
+      'ñuñoa',
+      'N\u0303UN\u0303OA',
+      'aguila   cordov instalac',
+      '50%_A',
+    ]) {
+      expect(await find(term)).toMatchObject({
+        meta: { total: 2 },
+        data: [{ id: first.id }, { id: second.id }],
+      });
+    }
+    for (const term of [
+      'nunoa',
+      'nUÑoa',
+      'ñunoa',
+      'cordov 50%_B',
+      'cordov 50__A',
+      'cordov 50%X',
+    ])
+      expect((await find(term)).meta.total).toBe(0);
+    expect(
+      await find('córdov aguila', {
+        month: 8,
+        year: 2026,
+        order: 'DESC',
+        limit: 1,
+        offset: 1,
+      }),
+    ).toMatchObject({
+      meta: { total: 2 },
+      counts: { PENDING: 1, COMPLETED: 1 },
+      data: [
+        {
+          id: first.id,
+          client: { name: 'CÓRDOVA' },
+          title: first.title,
+          work_place: input.work_place,
+        },
+      ],
+    });
+    expect((await find('COrdova', { status: 'PENDING' })).data).toMatchObject([
+      { id: second.id },
+    ]);
+    expect((await find('cordova', { month: 9 })).meta.total).toBe(0);
+    expect((await find('22.222.222-2')).meta.total).toBe(2);
+    expect((await find('#' + first.sheet)).data[0].id).toBe(first.id);
+    await db.query(
+      "INSERT INTO project_orders(project_id,number,date,pdf_path) VALUES ($1,'ÓC-88302','2026-08-05','/api/v1/files/orders/example.pdf')",
+      [first.id],
+    );
+    expect((await find('ÓC-88302')).data[0].id).toBe(first.id);
+    expect((await find('OC-88302')).meta.total).toBe(0);
+    await create('invoices', {
+      ...amounts,
+      project_id: first.id,
+      issue_date: '2026-08-06',
+      sii_number: 8830291,
+    });
+    expect((await find('8830291')).data[0].id).toBe(first.id);
   });
 });

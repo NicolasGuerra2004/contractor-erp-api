@@ -47,6 +47,7 @@ async function test() {
   const { DataSource } = require('typeorm');
   const {
     previous,
+    publishedMigrationFiles,
     applyReleaseMigration,
   } = require('../dist/database/release-schema');
   const options = {
@@ -60,7 +61,9 @@ async function test() {
   };
   const source = await new DataSource({
     ...options,
-    migrations: ['/app/dist/database/migrations/*.js'],
+    migrations: publishedMigrationFiles ?? [
+      '/app/dist/database/migrations/*.js',
+    ],
   }).initialize();
   const legacy = await new DataSource({
     ...options,
@@ -73,7 +76,7 @@ async function test() {
   } finally {
     await legacy.destroy();
   }
-  assert.equal(sourceLogin, 'erp_api_v0_2_3');
+  assert.equal(sourceLogin, 'erp_api_v0_2_4');
   const { randomBytes } = require('node:crypto');
   const oldSecret = randomBytes(32).toString('base64url');
   await owner.query(`CREATE ROLE erp_api NOLOGIN;
@@ -85,6 +88,7 @@ async function test() {
     GRANT SELECT,INSERT,UPDATE ON project_closure_adjustments TO erp_api;
     GRANT SELECT,INSERT,UPDATE ON change_revisions,alert_cycles TO erp_api;
     GRANT SELECT,INSERT,UPDATE,DELETE ON alert_preferences TO erp_api;
+    GRANT SELECT,INSERT(folder,source_id,object_url,retired_by),UPDATE(restored_at,restored_by) ON retired_documents TO erp_api;
     GRANT SELECT,INSERT ON project_orders TO erp_api`);
   const insert = (db, sheet) =>
     db.query(
@@ -93,11 +97,11 @@ async function test() {
       [sheet],
     );
   const before = {
-    version: '0.2.3',
+    version: '0.2.4',
     historic: (await owner.query(historicSQL))[0].snapshot,
   };
   const old = await connect(sourceLogin, oldSecret);
-  await checkPrivileges(old, '0.2.3', sourceLogin);
+  await checkPrivileges(old, '0.2.4', sourceLogin);
   const version = require('../package.json').version;
   const name = releaseLogin(version);
   const secret = randomBytes(32).toString('base64url');
@@ -206,14 +210,14 @@ async function test() {
     sourceLogin,
   );
   await assert.rejects(connect(sourceLogin, oldSecret), { code: '28000' });
-  await checkPrivileges(next, '0.2.4', name);
+  await checkPrivileges(next, '0.2.5', name);
   await insert(next, 3);
   assert.deepEqual(await owner.query('SELECT sheet FROM projects'), [
     { sheet: 3 },
   ]);
   await assertRetired(owner, sourceLogin);
   console.log(
-    'OK 0.2.3 -> ' +
+    'OK 0.2.4 -> ' +
       version +
       '. SCRAM, maintenance permissions, rollback, read-only startup, exclusive writer.',
   );
@@ -221,7 +225,7 @@ async function test() {
   const future = major + '.' + minor + '.' + (Number(patch) + 1);
   const nextName = releaseLogin(future);
   const sameSchema = {
-    version: '0.2.4',
+    version: '0.2.5',
     snapshot: (await owner.query(dumpSQL))[0].snapshot,
   };
   const nextSecret = randomBytes(32).toString('base64url');
@@ -259,7 +263,7 @@ async function test() {
   );
   await assert.rejects(connect(name, secret), { code: '28000' });
   await assert.rejects(connect(sourceLogin, oldSecret), { code: '28000' });
-  await checkPrivileges(candidate, '0.2.4', nextName);
+  await checkPrivileges(candidate, '0.2.5', nextName);
   await insert(candidate, 6);
   assert.deepEqual(
     await owner.query('SELECT sheet FROM projects ORDER BY sheet'),

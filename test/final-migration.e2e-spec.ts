@@ -126,6 +126,10 @@ it('migrates empty and populated databases and reports every incompatible histor
       (
         await db.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1')
       )[0].name;
+    expect(await last()).toBe('OperationRecovery1798100000000');
+    await db.undoLastMigration();
+    expect(await last()).toBe('CommercialDecisions1798000000000');
+    await db.undoLastMigration();
     expect(await last()).toBe('RetiredDocuments1797400000000');
     await db.undoLastMigration();
     expect(await last()).toBe('AlertPreferences1797390000000');

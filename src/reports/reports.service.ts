@@ -1,4 +1,5 @@
 import { notifications } from './notifications';
+import { commercialPrice } from '../projects/commercial';
 import { AlertPreferenceDto } from './dto/alert-preference.dto';
 import { NotFoundException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -83,9 +84,20 @@ export class ReportsService {
       project.invoices ?? [],
     );
     const acceptedAdjustment = project.active_closure_adjustment;
+    const commercial = commercialPrice(project);
+    // Estimate net for planning only. VAT and receivables always come from invoices.
+    const effectiveNet =
+      project.agreed_total == null
+        ? project.total_net
+        : Math.round((commercial.final_total * 100) / 119);
+    const pendingTotal = acceptedAdjustment
+      ? 0
+      : Math.max(0, commercial.final_total - invoicedTotal);
     const pendingToInvoiceNet = acceptedAdjustment
       ? 0
-      : Math.max(0, project.total_net - invoicedNet);
+      : project.agreed_total == null
+        ? Math.max(0, project.total_net - invoicedNet)
+        : Math.round((pendingTotal * 100) / 119);
 
     return {
       project: {
@@ -110,16 +122,28 @@ export class ReportsService {
       },
       profitability: {
         quoted_net: project.total_net,
-        expected_utilities: project.utilities,
-        margin_after_materials: project.total_net - actualMaterialsNet,
+        effective_net: effectiveNet,
+        expected_utilities:
+          project.utilities - (project.total_net - effectiveNet),
+        margin_after_materials: effectiveNet - actualMaterialsNet,
       },
       billing: {
         invoiced_net: invoicedNet,
         invoiced_total: invoicedTotal,
         paid_total: paidTotal,
         pending_collection: invoicedTotal - paidTotal,
+        commercial,
+        pending_to_invoice_total: pendingTotal,
         pending_to_invoice_net: pendingToInvoiceNet,
-        over_budget_net: Math.max(0, invoicedNet - project.total_net),
+        over_budget_net:
+          project.agreed_total == null
+            ? Math.max(0, invoicedNet - project.total_net)
+            : Math.max(
+                0,
+                Math.round(
+                  ((invoicedTotal - commercial.final_total) * 100) / 119,
+                ),
+              ),
         accepted_adjustment: acceptedAdjustment,
         administrative_balance: acceptedAdjustment ? 0 : pendingToInvoiceNet,
       },
@@ -136,6 +160,8 @@ export class ReportsService {
     });
 
     let totalQuotedNet = 0;
+    let totalAgreed = 0;
+    let totalDiscount = 0;
     let totalInvoiced = 0;
     let totalPaid = 0;
 
@@ -145,6 +171,9 @@ export class ReportsService {
       );
 
       totalQuotedNet += project.total_net;
+      const commercial = commercialPrice(project);
+      totalAgreed += commercial.final_total;
+      totalDiscount += commercial.discount;
       totalInvoiced += invoiced;
       totalPaid += paid;
 
@@ -157,6 +186,7 @@ export class ReportsService {
         title: project.title,
         status: project.status,
         total_net: project.total_net,
+        commercial,
         invoiced_total: invoiced,
         paid_total: paid,
         pending_debt: invoiced - paid,
@@ -174,6 +204,8 @@ export class ReportsService {
       summary: {
         total_projects: projects.length,
         total_quoted_net: totalQuotedNet,
+        total_agreed: totalAgreed,
+        total_commercial_discount: totalDiscount,
         total_invoiced: totalInvoiced,
         total_paid: totalPaid,
         total_pending_debt: totalInvoiced - totalPaid,
@@ -212,7 +244,7 @@ export class ReportsService {
       { scope: string; revision: string }[]
     >(
       `SELECT CASE WHEN scope=$1 THEN 'personal' ELSE scope END AS scope,revision
-      FROM change_revisions WHERE scope IN ('clients','projects','invoices','project_orders','materials','purchase_documents','debts',$1)`,
+      FROM change_revisions WHERE scope IN ('clients','projects','invoices','project_orders','project_supports','materials','purchase_documents','debts',$1)`,
       ['alerts:' + userId],
     );
     return {
@@ -297,10 +329,10 @@ export class ReportsService {
             FROM invoices WHERE sii_number IS NOT NULL AND status <> 'CANCELLED'
             GROUP BY project_id
           ), work AS (
-            SELECT p.status,p.total_net,
+            SELECT p.status,coalesce(round(p.agreed_total / 1.19), p.total_net) AS total_net,
               date_trunc('month', p.created_at AT TIME ZONE 'America/Santiago') = $1::date AS registered,
               i.project_id IS NULL AS unbilled,
-              greatest(0, round(p.total_net * 1.19) - coalesce(i.billed,0)) AS remaining
+              greatest(0, coalesce(p.agreed_total, round(p.total_net * 1.19)) - coalesce(i.billed,0)) AS remaining
             FROM projects p LEFT JOIN issued i ON i.project_id=p.id
           )
           SELECT status,count(*)::int AS count, sum(total_net)::float8 AS net,

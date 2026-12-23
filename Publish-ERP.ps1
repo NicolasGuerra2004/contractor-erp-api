@@ -30,7 +30,7 @@ $version = [string]$apiPackage.version
 $webVersion = [string]$webPackage.version
 $previousVersion = [string]$releaseConfig.previousVersion
 $minimumClient = [string]$releaseConfig.minimumClientVersion
-if ($minimumClient -cne '0.2.3') { throw 'Esta transición exige el bloqueo de 0.2.2 y anteriores.' }
+if ($minimumClient -cne '0.2.5') { throw 'Esta transición exige el bloqueo de 0.2.4 y anteriores.' }
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $webVersion -notmatch '^\d+\.\d+\.\d+$') {
   throw 'No se pudo leer una versión semántica.'
 }
@@ -43,8 +43,8 @@ $previousApi = $previousVersion
 if ($releaseConfig.PSObject.Properties['previousApiVersion']) { $previousApi = $releaseConfig.previousApiVersion }
 $frontendOnly = $version -cne $webVersion
 if ($webVersion -cne $releaseConfig.targetVersion -or [version]$webVersion -le [version]$previousVersion -or
-    $previousVersion -cne '0.2.3' -or $previousApi -cne $previousVersion -or
-    $frontendOnly -or $webVersion -cne '0.2.4') {
+    $previousVersion -cne '0.2.4' -or $previousApi -cne $previousVersion -or
+    $frontendOnly -or $webVersion -cne '0.2.5') {
   throw 'Este relevo exige la candidata completa y su referencia anterior.'
 }
 $logs = Join-Path $api 'release.local'
